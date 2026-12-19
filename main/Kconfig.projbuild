@@ -1,0 +1,29 @@
+menu "ProjectRGB LED chain"
+
+config RGB_DATA_GPIO
+    int "Data GPIO"
+    range 0 23
+    default 1
+
+config RGB_PIXELS
+    int "Number of addressable pixels"
+    range 1 512
+    default 100
+
+config RGB_WIRE_ORDER
+    string "Wire channel order (e.g. RGB, GRB, RGBW, GRBW)"
+    default "RGB"
+    help
+        Three letters select a three-channel strip. Four select RGBW.
+        This must be a permutation of RGB or RGBW.
+
+config RGB_SPEED_400
+    bool "Use 400 kbit/s for older WS2811 lamps"
+    default n
+
+config RGB_RESET_US
+    int "Latch interval in microseconds"
+    range 50 1000
+    default 320
+
+endmenu

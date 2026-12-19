@@ -1,0 +1,309 @@
+#include "player.h"
+
+#include <string.h>
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#define FADE_STEP_US 5000
+
+typedef struct {
+    show_t show;
+    uint32_t revision;
+    uint8_t from[FRAME_BYTES];
+    uint8_t target[FRAME_BYTES];
+    uint8_t blend[FRAME_BYTES];
+} playback_t;
+
+static SemaphoreHandle_t lock;
+static TaskHandle_t task;
+static show_t saved_show;
+static uint32_t revision;
+static bool playing;
+static bool powered = true;
+static uint8_t visible[FRAME_BYTES];
+static const uint8_t black[FRAME_BYTES];
+
+static esp_err_t draw(const uint8_t next[FRAME_BYTES])
+{
+    if (memcmp(visible, next, FRAME_BYTES) == 0) {
+        return ESP_OK;
+    }
+    const esp_err_t err = powered ? strip_send(next) : ESP_OK;
+    if (err == ESP_OK) {
+        memcpy(visible, next, FRAME_BYTES);
+    }
+    return err;
+}
+
+static bool render(const playback_t *playback, const uint8_t frame[FRAME_BYTES])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool ok = revision == playback->revision && draw(frame) == ESP_OK;
+    xSemaphoreGive(lock);
+    return ok;
+}
+
+static bool wait_until(const playback_t *playback, int64_t deadline)
+{
+    for (;;) {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        const bool current = revision == playback->revision;
+        xSemaphoreGive(lock);
+        if (!current) {
+            return false;
+        }
+        const int64_t remaining = deadline - esp_timer_get_time();
+        if (remaining <= 0) {
+            return true;
+        }
+        const uint64_t ticks = ((uint64_t)remaining * configTICK_RATE_HZ + 999999) / 1000000;
+        ulTaskNotifyTake(pdTRUE, (TickType_t)ticks);
+    }
+}
+
+static bool transition(playback_t *playback, const uint8_t *target, uint32_t fade_ms, uint32_t hold_ms)
+{
+    if (fade_ms && memcmp(playback->from, target, FRAME_BYTES) != 0) {
+        const int64_t start = esp_timer_get_time();
+        const int64_t duration = (int64_t)fade_ms * 1000;
+        for (int64_t next = FADE_STEP_US; next < duration;) {
+            if (!wait_until(playback, start + next)) {
+                return false;
+            }
+            const int64_t elapsed = esp_timer_get_time() - start;
+            if (elapsed >= duration) {
+                break;
+            }
+            const int32_t weight = (elapsed * 65536) / duration;
+            for (size_t byte = 0; byte < FRAME_BYTES; ++byte) {
+                const int32_t from = playback->from[byte];
+                playback->blend[byte] = (from * (65536 - weight) + target[byte] * weight + 32768) >> 16;
+            }
+            if (!render(playback, playback->blend)) {
+                return false;
+            }
+            next = (elapsed / FADE_STEP_US + 1) * FADE_STEP_US;
+        }
+        if (!wait_until(playback, start + duration)) {
+            return false;
+        }
+    } else if (fade_ms && !wait_until(playback, esp_timer_get_time() + (int64_t)fade_ms * 1000)) {
+        return false;
+    }
+
+    if (!render(playback, target)) {
+        return false;
+    }
+    memcpy(playback->from, target, FRAME_BYTES);
+    return wait_until(playback, esp_timer_get_time() + (int64_t)hold_ms * 1000);
+}
+
+static bool display_frame(playback_t *playback, uint32_t index, uint32_t fade_ms, uint32_t hold_ms)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool ok = revision == playback->revision &&
+                    show_read_frame(&playback->show, index, playback->target) == ESP_OK;
+    xSemaphoreGive(lock);
+    return ok && transition(playback, playback->target, fade_ms, hold_ms);
+}
+
+static void play_all(playback_t *playback)
+{
+    const show_t *show = &playback->show;
+    if (show->frames == 1 && !show->pause_ms) {
+        display_frame(playback, 0, 0, show->hold_ms);
+        return;
+    }
+    uint32_t fade = 0;
+    do {
+        for (uint32_t index = 0; index < show->frames; ++index) {
+            if (!display_frame(playback, index, fade, show->hold_ms)) {
+                return;
+            }
+            fade = show->fade_ms;
+            if (show->pause_ms && !transition(playback, black, fade, show->pause_ms)) {
+                return;
+            }
+        }
+    } while (show->loop);
+}
+
+static void play_script(playback_t *playback)
+{
+    struct {
+        uint32_t start;
+        uint32_t left;
+    } repeats[SHOW_LOOP_DEPTH];
+    unsigned depth = 0;
+    uint32_t fade_in = 0;
+    do {
+        for (uint32_t pc = 0; pc < playback->show.ops; ++pc) {
+            show_op_t op;
+            xSemaphoreTake(lock, portMAX_DELAY);
+            const bool ok = revision == playback->revision && show_read_op(&playback->show, pc, &op) == ESP_OK;
+            xSemaphoreGive(lock);
+            if (!ok) {
+                return;
+            }
+            switch (op.type) {
+            case SHOW_FRAME:
+                if (!display_frame(playback, op.frame_or_duration,
+                                   op.fade == FADE_INHERIT ? fade_in : op.fade, op.hold_or_fade)) {
+                    return;
+                }
+                fade_in = 0;
+                break;
+            case SHOW_PAUSE:
+                if (op.frame_or_duration) {
+                    if (!transition(playback, black, op.hold_or_fade, op.frame_or_duration)) {
+                        return;
+                    }
+                    fade_in = op.hold_or_fade;
+                }
+                break;
+            case SHOW_REPEAT:
+                repeats[depth].start = pc;
+                repeats[depth++].left = op.frame_or_duration;
+                break;
+            case SHOW_END_REPEAT:
+                if (--repeats[depth - 1].left) {
+                    pc = repeats[depth - 1].start;
+                } else {
+                    --depth;
+                }
+                break;
+            }
+            // A long block of zero pauses still leaves time for lower-priority tasks.
+            if (pc % 128 == 127) {
+                vTaskDelay(1);
+            }
+        }
+    } while (playback->show.loop);
+}
+
+static void player_task(void *unused)
+{
+    playback_t playback;
+    for (;;) {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        const bool run = playing;
+        if (run) {
+            playback.revision = revision;
+            playback.show = saved_show;
+            memcpy(playback.from, visible, FRAME_BYTES);
+        }
+        xSemaphoreGive(lock);
+        if (!run) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
+        if (playback.show.ops) {
+            play_script(&playback);
+        } else {
+            play_all(&playback);
+        }
+        xSemaphoreTake(lock, portMAX_DELAY);
+        if (revision == playback.revision) {
+            playing = false;
+        }
+        xSemaphoreGive(lock);
+    }
+}
+
+esp_err_t player_init(const show_t *show)
+{
+    esp_err_t err = strip_init();
+    if (err == ESP_OK) {
+        err = strip_send(black);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    lock = xSemaphoreCreateMutex();
+    if (!lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    saved_show = *show;
+    playing = !!show->partition;
+    return xTaskCreate(player_task, "show", 4096 + 3 * FRAME_BYTES, NULL, 6, &task) == pdPASS
+        ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static void change_mode(bool autoplay)
+{
+    ++revision;
+    playing = autoplay;
+    xTaskNotifyGive(task);
+}
+
+void player_install(const show_t *show)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    saved_show = *show;
+    change_mode(true);
+    xSemaphoreGive(lock);
+}
+
+esp_err_t player_play(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool available = !!saved_show.partition;
+    if (available) {
+        change_mode(true);
+    }
+    xSemaphoreGive(lock);
+    return available ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t player_live(const uint8_t frame[FRAME_BYTES])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    change_mode(false);
+    const esp_err_t err = draw(frame);
+    xSemaphoreGive(lock);
+    return err;
+}
+
+esp_err_t player_off(void)
+{
+    return player_live(black);
+}
+
+esp_err_t player_power(bool enabled)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    if (powered != enabled) {
+        err = strip_send(enabled ? visible : black);
+        if (err == ESP_OK) {
+            powered = enabled;
+        }
+    }
+    xSemaphoreGive(lock);
+    return err;
+}
+
+esp_err_t player_pixel(unsigned index, const uint8_t color[4], bool solo)
+{
+    if (index >= PIXEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t frame[FRAME_BYTES];
+    xSemaphoreTake(lock, portMAX_DELAY);
+    change_mode(false);
+    memcpy(frame, solo ? black : visible, FRAME_BYTES);
+    memcpy(frame + 4 * index, color, 4);
+    const esp_err_t err = draw(frame);
+    xSemaphoreGive(lock);
+    return err;
+}
+
+player_status_t player_status(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const player_status_t status = {.frames = saved_show.frames, .playing = playing, .powered = powered};
+    xSemaphoreGive(lock);
+    return status;
+}

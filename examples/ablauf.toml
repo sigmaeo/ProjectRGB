@@ -1,0 +1,61 @@
+pixels = 100
+
+[playback]
+loop = true
+
+[[script]]
+repeat = 10
+
+[[script.steps]]
+show = 1
+hold_ms = 3000
+
+[[script.steps]]
+show = 2
+hold_ms = 2000
+fade_ms = 1000
+
+[[script.steps]]
+show = 3
+hold_ms = 1000
+fade_ms = 1000
+
+[[script]]
+show = 10
+hold_ms = 10000
+fade_ms = 1000
+
+[[script]]
+pause_ms = 10000
+fade_ms = 1000
+
+[[frames]] # 1
+fill = "300000"
+
+[[frames]] # 2
+fill = "003000"
+
+[[frames]] # 3
+fill = "000030"
+
+[[frames]] # 4
+fill = "003030"
+
+[[frames]] # 5
+fill = "303000"
+
+[[frames]] # 6
+fill = "300030"
+
+[[frames]] # 7
+fill = "301800"
+
+[[frames]] # 8
+fill = "001830"
+
+[[frames]] # 9
+fill = "180030"
+
+[[frames]] # 10
+fill = "202020"
+pixels = { "0" = "800000", "99" = "000080" }

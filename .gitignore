@@ -1,0 +1,12 @@
+/build/
+/sdkconfig
+/sdkconfig.old
+/.venv/
+/.uv-cache/
+/.ccache/
+/.pytest_cache/
+**/__pycache__/
+*.egg-info/
+*.rgbs
+/mapping*.json
+/managed_components/

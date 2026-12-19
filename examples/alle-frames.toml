@@ -1,0 +1,17 @@
+pixels = 100
+
+[playback]
+hold_ms = 1500
+fade_ms = 600
+pause_ms = 1000
+loop = true
+
+[[frames]]
+fill = "280000"
+pixels = { "0" = "800000", "99" = "800000" }
+
+[[frames]]
+fill = "002800"
+
+[[frames]]
+fill = "000028"
