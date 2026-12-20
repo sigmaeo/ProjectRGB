@@ -11,6 +11,8 @@
 #include "host/ble_att.h"
 #include "host/ble_hs.h"
 #include "host/ble_sm.h"
+#include "host/ble_store.h"
+#include "nimble/hci_common.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "player.h"
@@ -28,6 +30,7 @@
 enum {
     CMD_OFF = 1, CMD_POWER, CMD_PIXEL, CMD_LIVE, CMD_UPLOAD, CMD_CANCEL,
     CMD_PLAY, CMD_PATTERN, CMD_CHUNK, CMD_MEASURE_BEGIN, CMD_MEASURE_END, CMD_BURST, CMD_PATCH,
+    CMD_SCENE, CMD_SCENE_UPDATE,
 };
 
 static const ble_uuid128_t service_id = UUID(1);
@@ -41,14 +44,17 @@ static atomic_bool host_started;
 static uint16_t connected = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t status_handle;
 static bool status_subscribed;
+static bool pairing_advertisement;
 static int64_t discovery_until;
 static struct ble_npl_event open_event;
+static struct ble_npl_event advertise_event;
 static struct ble_npl_event status_event;
 static struct ble_npl_callout window_timer;
 static bool uploading;
 static bool measuring;
 static size_t live_bytes;
-static bool receiving_live;
+static enum { TRANSFER_NONE, TRANSFER_LIVE, TRANSFER_SCENE } receiving;
+static scene_config_t pending_scene;
 static show_upload_t upload;
 static uint8_t live[FRAME_BYTES];
 static uint8_t burst_frame[FRAME_BYTES];
@@ -99,7 +105,7 @@ static void reset_transfer(void)
         control_upload_unlock();
         uploading = false;
     }
-    receiving_live = false;
+    receiving = TRANSFER_NONE;
     live_bytes = 0;
 }
 
@@ -122,14 +128,22 @@ static esp_err_t append(const uint8_t *data, size_t length)
         }
         return ESP_OK;
     }
-    if (!receiving_live || length > FRAME_BYTES - live_bytes) {
+    const size_t expected = receiving == TRANSFER_SCENE ? 2 * pending_scene.count : FRAME_BYTES;
+    if (receiving == TRANSFER_NONE || length > expected - live_bytes) {
         reset_transfer();
         return ESP_ERR_INVALID_SIZE;
     }
     memcpy(live + live_bytes, data, length);
     live_bytes += length;
-    if (live_bytes == FRAME_BYTES) {
+    if (live_bytes == expected) {
+        const bool scene = receiving == TRANSFER_SCENE;
         reset_transfer();
+        if (scene) {
+            for (unsigned i = 0; i < pending_scene.count; ++i) {
+                pending_scene.order[i] = live[2 * i] | (live[2 * i + 1] << 8);
+            }
+            return player_scene(&pending_scene);
+        }
         return player_live(live);
     }
     return ESP_OK;
@@ -217,6 +231,11 @@ static uint32_t read_u32(const uint8_t *data)
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
+static scene_settings_t read_scene_settings(const uint8_t *data)
+{
+    return (scene_settings_t){.effect = data[0], .brightness = data[1], .controls = {data[2], data[3], data[4]}};
+}
+
 static esp_err_t execute(uint16_t conn, const uint8_t *data, size_t length)
 {
     switch (data[0]) {
@@ -231,7 +250,7 @@ static esp_err_t execute(uint16_t conn, const uint8_t *data, size_t length)
         break;
     case CMD_LIVE:
         reset_transfer();
-        receiving_live = true;
+        receiving = TRANSFER_LIVE;
         return append(data + 1, length - 1);
     case CMD_UPLOAD:
         if (length < 5 || measuring) break;
@@ -288,6 +307,21 @@ static esp_err_t execute(uint16_t conn, const uint8_t *data, size_t length)
     }
     case CMD_PATCH:
         if (length > 1 && (length - 1) % 6 == 0) return player_patch(data + 1, (length - 1) / 6);
+        break;
+    case CMD_SCENE:
+        if (length < 8 || measuring) break;
+        reset_transfer();
+        pending_scene.settings = read_scene_settings(data + 1);
+        pending_scene.count = data[6] | (data[7] << 8);
+        if (!scene_valid_settings(&pending_scene.settings) || !pending_scene.count ||
+            pending_scene.count > PIXEL_COUNT) break;
+        receiving = TRANSFER_SCENE;
+        return append(data + 8, length - 8);
+    case CMD_SCENE_UPDATE:
+        if (length == 6 && !measuring) {
+            const scene_settings_t settings = read_scene_settings(data + 1);
+            return player_scene_update(&settings);
+        }
         break;
     }
     return ESP_ERR_INVALID_ARG;
@@ -358,12 +392,25 @@ static int gap_event(struct ble_gap_event *event, void *arg);
 static void advertise(void)
 {
     if (connected != BLE_HS_CONN_HANDLE_NONE || !ble_hs_synced()) return;
-    if (esp_timer_get_time() >= discovery_until) {
-        const int stopped = ble_gap_adv_active() ? ble_gap_adv_stop() : 0;
-        atomic_store(&radio, stopped == 0 || stopped == BLE_HS_EALREADY ? PROJECTRGB_BLE_IDLE : PROJECTRGB_BLE_ERROR);
+    const bool pairing = esp_timer_get_time() < discovery_until;
+    if (ble_gap_adv_active()) {
+        if (pairing == pairing_advertisement) return;
+        if (ble_gap_adv_stop() != 0) goto error;
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &advertise_event);
         return;
     }
-    if (ble_gap_adv_active()) return;
+    if (!pairing) {
+        ble_addr_t peers[CONFIG_BT_NIMBLE_MAX_BONDS];
+        int count;
+        if (ble_store_util_bonded_peers(peers, &count, CONFIG_BT_NIMBLE_MAX_BONDS) != 0) goto error;
+        if (!count) {
+            atomic_store(&radio, PROJECTRGB_BLE_IDLE);
+            return;
+        }
+        // NimBLE may return identity address types; the controller list takes public/random.
+        for (int i = 0; i < count; ++i) peers[i].type &= 1;
+        if (ble_gap_wl_set(peers, count) != 0) goto error;
+    }
     _Static_assert(3 + 18 + 2 + sizeof(ADVERTISED_NAME) - 1 <= 31, "BLE legacy advertisement too long");
     const struct ble_hs_adv_fields fields = {
         .flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP,
@@ -373,16 +420,27 @@ static void advertise(void)
     const struct ble_hs_adv_fields scan = {
         .name = (const uint8_t *)DEVICE_NAME, .name_len = sizeof(DEVICE_NAME) - 1, .name_is_complete = 1,
     };
+    const struct ble_hs_adv_fields reconnect = {.flags = BLE_HS_ADV_F_BREDR_UNSUP};
+    const struct ble_hs_adv_fields empty = {0};
     const struct ble_gap_adv_params parameters = {
-        .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
-        .itvl_min = BLE_GAP_ADV_ITVL_MS(60), .itvl_max = BLE_GAP_ADV_ITVL_MS(100),
+        .conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = pairing ? BLE_GAP_DISC_MODE_GEN : BLE_GAP_DISC_MODE_NON,
+        .filter_policy = pairing ? BLE_HCI_ADV_FILT_NONE : BLE_HCI_ADV_FILT_BOTH,
+        .itvl_min = BLE_GAP_ADV_ITVL_MS(pairing ? 60 : 100), .itvl_max = BLE_GAP_ADV_ITVL_MS(pairing ? 100 : 150),
     };
-    if (ble_gap_adv_set_fields(&fields) == 0 && ble_gap_adv_rsp_set_fields(&scan) == 0 &&
+    if (ble_gap_adv_set_fields(pairing ? &fields : &reconnect) == 0 &&
+        ble_gap_adv_rsp_set_fields(pairing ? &scan : &empty) == 0 &&
         ble_gap_adv_start(address_type, NULL, BLE_HS_FOREVER, &parameters, gap_event, NULL) == 0) {
-        atomic_store(&radio, PROJECTRGB_BLE_ADVERTISING);
-    } else {
-        atomic_store(&radio, PROJECTRGB_BLE_ERROR);
+        pairing_advertisement = pairing;
+        atomic_store(&radio, pairing ? PROJECTRGB_BLE_ADVERTISING : PROJECTRGB_BLE_IDLE);
+        return;
     }
+error:
+    atomic_store(&radio, PROJECTRGB_BLE_ERROR);
+}
+
+static void restart_advertising(struct ble_npl_event *event)
+{
+    advertise();
 }
 
 static void finish_window(struct ble_npl_event *event)
@@ -444,7 +502,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 static void sync(void)
 {
     if (ble_hs_util_ensure_addr(0) == 0 && ble_hs_id_infer_auto(0, &address_type) == 0) {
-        open_window(NULL);
+        advertise();
     } else {
         atomic_store(&radio, PROJECTRGB_BLE_ERROR);
     }
@@ -492,6 +550,7 @@ esp_err_t projectrgb_ble_init(void)
         return ESP_FAIL;
     }
     ble_npl_event_init(&open_event, open_window, NULL);
+    ble_npl_event_init(&advertise_event, restart_advertising, NULL);
     ble_npl_event_init(&status_event, publish, NULL);
     if (ble_npl_callout_init(&window_timer, nimble_port_get_dflt_eventq(), finish_window, NULL) != 0) {
         return ESP_FAIL;

@@ -4,6 +4,25 @@ import { hexToHsv, hsvToHex, locatePoint, sampleFrame, validateMapping } from '.
 import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from '../docs/mapping.mjs';
 import { animationDocument, filename, packShow, validateAnimation } from '../docs/animation.mjs';
 import { BLE_SERVICE, NanoLink } from '../docs/ble.mjs';
+import { colormapFrame, sceneOrder } from '../docs/scenes.mjs';
+import { colormaps } from '../docs/scilab-colormaps.mjs';
+
+test('scene order follows mapped axes or strip indices and colormaps leave unmapped LEDs dark', () => {
+  const map = { points: [[9, 6], null, [2, 1], [4, 8]] };
+  assert.deepEqual(sceneOrder(4, map, 'vertical', false), [3, 0, 2]);
+  assert.deepEqual(sceneOrder(4, map, 'horizontal', true), [0, 3, 2]);
+  assert.deepEqual(sceneOrder(4, null, 'strip', true), [3, 2, 1, 0]);
+  assert.throws(() => sceneOrder(4, null, 'vertical', false), /mappingRequired/);
+  assert.throws(() => sceneOrder(5, map, 'horizontal', false), /pixelMismatch/);
+  assert.equal(new Set(colormaps.map(map => map.name)).size, 54);
+  assert.equal(colormaps.some(map => map.name === 'parula'), false);
+  const autumn = colormaps.find(map => map.name === 'autumn');
+  assert.deepEqual([...colormapFrame(autumn, [3, 0, 2], 4, 50)],
+    [128, 64, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 128, 0, 0, 0]);
+  const flag = colormaps.find(map => map.name === 'flag');
+  const frame = colormapFrame(flag, [0, 1, 2, 3, 4], 5, 100);
+  assert.deepEqual([...frame.slice(0, 4)], [...frame.slice(16)]);
+});
 
 test('samples independent RGBW pixels and composites image alpha onto black', () => {
   const map = validateMapping({ version: 1, width: 9, height: 9, points: [[0, 0], [4, 4], null, [8, 8]] });
@@ -97,6 +116,15 @@ test('BLE uploads fit the negotiated packet size and preserve the original byte 
   changed.set([255, 0, 0, 0], 24);
   await link.frame(changed, previous);
   assert.deepEqual(packets.map(packet => [...packet]), [[13, 6, 0, 255, 0, 0, 0]]);
+  packets.length = 0;
+  const order = Array.from({ length: 25 }, (_, i) => 500 - i);
+  await link.scene(2, 60, [42, 48, 36], order);
+  await link.updateScene(2, 75, [42, 48, 36]);
+  assert(packets.every(packet => packet.length <= 20));
+  assert.deepEqual([...packets[0].slice(0, 8)], [14, 2, 60, 42, 48, 36, 25, 0]);
+  assert.deepEqual([...packets[0].slice(8), ...packets.slice(1, -1).flatMap(packet => [...packet.slice(1)])],
+    order.flatMap(index => [index & 255, index >> 8]));
+  assert.deepEqual([...packets.at(-1)], [15, 2, 75, 42, 48, 36]);
 });
 
 test('BLE discovery also accepts the advertised name and carries button changes to the app', async t => {
@@ -107,6 +135,7 @@ test('BLE discovery also accepts the advertised name and carries button changes 
   status.startNotifications = async () => status;
   status.readValue = async () => new DataView(bytes.buffer);
   const device = new EventTarget();
+  device.id = 'remembered-device';
   device.gatt = {
     connected: false,
     async connect() { this.connected = true; return this; },
@@ -119,6 +148,7 @@ test('BLE discovery also accepts the advertised name and carries button changes 
   const original = Object.getOwnPropertyDescriptor(navigator, 'bluetooth');
   Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: {
     async requestDevice(options) { chooser.push(options); return device; },
+    async getDevices() { return [device]; },
   } });
   t.after(() => { if (original) Object.defineProperty(navigator, 'bluetooth', original); else delete navigator.bluetooth; });
 
@@ -134,6 +164,11 @@ test('BLE discovery also accepts the advertised name and carries button changes 
   assert.equal(link.info.powered, false);
   assert.equal(notified, true);
   link.close();
+  const last = new NanoLink();
+  await assert.rejects(last.openLast('missing-device'), /lastNanoChooser/);
+  assert.equal((await last.openLast(device.id)).pixels, 100);
+  assert.equal(chooser.length, 1);
+  last.close();
   await new NanoLink().open(true);
   assert.deepEqual(chooser[1], { acceptAllDevices: true, optionalServices: [BLE_SERVICE] });
 });

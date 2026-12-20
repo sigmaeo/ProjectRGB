@@ -52,6 +52,10 @@
             <span class="card-icon mint" aria-hidden="true">▷</span><span class="card-arrow" aria-hidden="true">↗</span>
             <strong data-t="animationTitle">Animation</strong><small id="home-animation" data-t="animationHint">Bilder als Animation zusammenstellen</small>
           </button>
+          <button class="nav-card" type="button" data-route="scenes">
+            <span class="card-icon violet" aria-hidden="true">✦</span><span class="card-arrow" aria-hidden="true">↗</span>
+            <strong data-t="scenesTitle">Szenen</strong><small data-t="scenesHint">Lichteffekte und Farbverläufe</small>
+          </button>
           <button class="nav-card" type="button" data-route="settings">
             <span class="card-icon slate" aria-hidden="true">⚙</span><span class="card-arrow" aria-hidden="true">↗</span>
             <strong data-t="settingsTitle">Einstellungen</strong><small data-t="settingsHint">NanoC6, Sprache und Speicher</small>
@@ -66,8 +70,10 @@
           <h2 data-t="connectionTitle">NanoC6 verbinden</h2>
           <p data-t="bluetoothHint">Aktiviere Bluetooth und wähle den NanoC6 im Chrome-Gerätedialog.</p>
           <p id="ble-unsupported" class="notice" data-t="bluetoothUnavailable" hidden></p>
+          <button id="ble-last" class="button primary" type="button" data-t="connectLast">Zuletzt verwendeten NanoC6 verbinden</button>
           <button id="ble-connect" class="button primary" type="button" data-t="connect">Per Bluetooth verbinden</button>
           <button id="ble-scan-all" class="button secondary" type="button" data-t="scanAll">Alle Bluetooth-Geräte anzeigen</button>
+          <p id="ble-last-status" class="notice" role="status" hidden></p>
         </div>
         <div class="panel fields">
           <label for="language" data-t="language">Sprache</label>
@@ -77,6 +83,37 @@
           <p id="storage-state" class="muted"></p>
           <button id="persist" class="button secondary" type="button" data-t="persist">Dauerspeicher anfordern</button>
         </div>
+      </section>
+
+      <section id="scenes-view" class="view" aria-labelledby="scenes-title" hidden>
+        <button class="back" type="button" data-route="home"><span aria-hidden="true">←</span> <span data-t="home">Startseite</span></button>
+        <h1 id="scenes-title" data-t="scenesTitle">Szenen</h1>
+        <div class="panel fields scene-options">
+          <div>
+            <label class="range-label" for="scene-brightness"><span data-t="brightness">Helligkeit</span><output id="scene-brightness-value" for="scene-brightness">50 %</output></label>
+            <input id="scene-brightness" type="range" min="0" max="100" value="50">
+          </div>
+          <div class="scene-direction">
+            <div><span data-t="sceneReverse" id="scene-reverse-label">Laufrichtung umkehren</span><small id="scene-direction-text"></small></div>
+            <button id="scene-reverse" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="scene-reverse-label"><span></span></button>
+          </div>
+          <div class="scene-axes" role="group" data-label="sceneAxis" aria-label="LED-Reihenfolge">
+            <button class="button secondary" type="button" data-scene-axis="vertical" data-label="sceneVertical" aria-pressed="false">↕</button>
+            <button class="button secondary" type="button" data-scene-axis="horizontal" data-label="sceneHorizontal" aria-pressed="false">↔</button>
+            <button class="button secondary" type="button" data-scene-axis="strip" data-label="sceneStrip" aria-pressed="true"><span class="scene-strip-icon" aria-hidden="true">●·●·●</span></button>
+          </div>
+        </div>
+        <p id="scene-status" class="notice" role="status" hidden></p>
+        <div id="scene-list" class="scene-list"></div>
+        <article class="panel fields scene-colormap">
+          <div class="scene-map-heading"><h2 id="scene-colormap-name"></h2><span class="muted" data-t="sceneColormap">Scilab-Colormap</span></div>
+          <div id="scene-colormap-preview" class="scene-map-preview" aria-hidden="true"></div>
+          <div class="scene-map-nav">
+            <button id="scene-colormap-back" class="button secondary" type="button" data-label="scenePrevious">&lt;&lt;</button>
+            <button id="scene-colormap-next" class="button secondary" type="button" data-label="sceneNext">&gt;&gt;</button>
+          </div>
+          <button id="scene-colormap-send" class="button primary" type="button" data-t="sceneSend">An NanoC6 senden</button>
+        </article>
       </section>
 
       <section id="mapping-view" class="view" aria-labelledby="mapping-title" hidden>

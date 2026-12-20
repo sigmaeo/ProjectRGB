@@ -3,12 +3,14 @@
 #include <string.h>
 #include "ble.h"
 #include "board.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #define FADE_STEP_US 5000
+#define SCENE_STEP_US 25000
 
 typedef struct {
     show_t show;
@@ -21,6 +23,7 @@ typedef struct {
 static SemaphoreHandle_t lock;
 static TaskHandle_t task;
 static show_t saved_show;
+static scene_config_t active_scene;
 static uint32_t revision;
 static bool playing;
 static bool powered = true;
@@ -186,15 +189,37 @@ static void play_script(playback_t *playback)
     } while (playback->show.loop);
 }
 
+static void play_scene(playback_t *playback, scene_config_t *config)
+{
+    static scene_state_t state;
+    scene_reset(&state, config, esp_random());
+    int64_t previous = esp_timer_get_time() - SCENE_STEP_US;
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        const int64_t elapsed = now - previous;
+        const float dt = (elapsed > 100000 ? 100000 : elapsed) * 0.000001f;
+        previous = now;
+        scene_frame(&state, config, dt, playback->target);
+        if (!render(playback, playback->target) || !wait_until(playback, now + SCENE_STEP_US)) return;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        config->settings = active_scene.settings;
+        const bool current = revision == playback->revision;
+        xSemaphoreGive(lock);
+        if (!current) return;
+    }
+}
+
 static void player_task(void *unused)
 {
     playback_t playback;
+    static scene_config_t scene;
     for (;;) {
         xSemaphoreTake(lock, portMAX_DELAY);
         const bool run = playing;
         if (run) {
             playback.revision = revision;
             playback.show = saved_show;
+            scene = active_scene;
             memcpy(playback.from, visible, FRAME_BYTES);
         }
         xSemaphoreGive(lock);
@@ -202,7 +227,9 @@ static void player_task(void *unused)
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
-        if (playback.show.ops) {
+        if (scene.settings.effect) {
+            play_scene(&playback, &scene);
+        } else if (playback.show.ops) {
             play_script(&playback);
         } else {
             play_all(&playback);
@@ -246,6 +273,7 @@ void player_install(const show_t *show)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     saved_show = *show;
+    active_scene.settings.effect = 0;
     change_mode(true);
     xSemaphoreGive(lock);
 }
@@ -255,6 +283,7 @@ esp_err_t player_play(void)
     xSemaphoreTake(lock, portMAX_DELAY);
     const bool available = !!saved_show.partition;
     if (available) {
+        active_scene.settings.effect = 0;
         change_mode(true);
     }
     xSemaphoreGive(lock);
@@ -264,6 +293,7 @@ esp_err_t player_play(void)
 esp_err_t player_live(const uint8_t frame[FRAME_BYTES])
 {
     xSemaphoreTake(lock, portMAX_DELAY);
+    active_scene.settings.effect = 0;
     change_mode(false);
     const esp_err_t err = draw(frame);
     xSemaphoreGive(lock);
@@ -314,6 +344,7 @@ esp_err_t player_pixel(unsigned index, const uint8_t color[4], bool solo)
     }
     uint8_t frame[FRAME_BYTES];
     xSemaphoreTake(lock, portMAX_DELAY);
+    active_scene.settings.effect = 0;
     change_mode(false);
     memcpy(frame, solo ? black : visible, FRAME_BYTES);
     memcpy(frame + 4 * index, color, 4);
@@ -335,10 +366,39 @@ esp_err_t player_patch(const uint8_t *entries, size_t count)
         }
         memcpy(frame + 4 * index, entries + 2, 4);
     }
+    active_scene.settings.effect = 0;
     change_mode(false);
     const esp_err_t err = draw(frame);
     xSemaphoreGive(lock);
     return err;
+}
+
+esp_err_t player_scene(const scene_config_t *config)
+{
+    if (!scene_valid_settings(&config->settings) || !config->count || config->count > PIXEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool seen[PIXEL_COUNT] = {false};
+    for (unsigned i = 0; i < config->count; ++i) {
+        const unsigned pixel = config->order[i];
+        if (pixel >= PIXEL_COUNT || seen[pixel]) return ESP_ERR_INVALID_ARG;
+        seen[pixel] = true;
+    }
+    xSemaphoreTake(lock, portMAX_DELAY);
+    active_scene = *config;
+    change_mode(true);
+    xSemaphoreGive(lock);
+    return ESP_OK;
+}
+
+esp_err_t player_scene_update(const scene_settings_t *settings)
+{
+    if (!scene_valid_settings(settings)) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool active = active_scene.settings.effect == settings->effect;
+    if (active) active_scene.settings = *settings;
+    xSemaphoreGive(lock);
+    return active ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 player_status_t player_status(void)

@@ -10,6 +10,7 @@
 #include "player.h"
 
 #define BUTTON GPIO_NUM_9
+#define POWER_LED GPIO_NUM_7
 #define RGB_ENABLE GPIO_NUM_19
 #define RGB_DATA GPIO_NUM_20
 #define DEBOUNCE_US 30000
@@ -105,17 +106,20 @@ static void board_task(void *arg)
 
 esp_err_t board_init(void)
 {
-    if (CONFIG_RGB_DATA_GPIO == BUTTON || CONFIG_RGB_DATA_GPIO == RGB_ENABLE || CONFIG_RGB_DATA_GPIO == RGB_DATA) {
+    if (CONFIG_RGB_DATA_GPIO == BUTTON || CONFIG_RGB_DATA_GPIO == POWER_LED ||
+        CONFIG_RGB_DATA_GPIO == RGB_ENABLE || CONFIG_RGB_DATA_GPIO == RGB_DATA) {
         return ESP_ERR_INVALID_ARG;
     }
     const gpio_config_t input = {.pin_bit_mask = 1ULL << BUTTON, .mode = GPIO_MODE_INPUT,
                                  .pull_up_en = GPIO_PULLUP_ENABLE};
-    const gpio_config_t enable = {.pin_bit_mask = 1ULL << RGB_ENABLE, .mode = GPIO_MODE_OUTPUT};
+    const gpio_config_t outputs = {.pin_bit_mask = (1ULL << RGB_ENABLE) | (1ULL << POWER_LED),
+                                   .mode = GPIO_MODE_OUTPUT};
     const rmt_tx_channel_config_t tx = {.gpio_num = RGB_DATA, .clk_src = RMT_CLK_SRC_DEFAULT,
                                        .resolution_hz = 10000000, .mem_block_symbols = 48, .trans_queue_depth = 1};
     const rmt_copy_encoder_config_t copy = {};
     esp_err_t err = gpio_config(&input);
-    if (err == ESP_OK) err = gpio_config(&enable);
+    if (err == ESP_OK) err = gpio_config(&outputs);
+    if (err == ESP_OK) err = gpio_set_level(POWER_LED, 1);
     if (err == ESP_OK) err = rmt_new_tx_channel(&tx, &channel);
     if (err == ESP_OK) err = rmt_new_copy_encoder(&copy, &encoder);
     if (err == ESP_OK) err = rmt_enable(channel);

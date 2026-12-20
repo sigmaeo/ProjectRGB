@@ -3,9 +3,10 @@ import { NanoLink } from './ble.mjs';
 import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from './mapping.mjs';
 import { MAX_FRAMES, MAX_FILE, MAX_MS, animationDocument, validateAnimation, packShow, filename } from './animation.mjs';
 import { strings } from './strings.mjs';
+import { createScenePanel } from './scenes.mjs';
 
 const $ = id => document.getElementById(id);
-const views = ['home', 'settings', 'mapping', 'load', 'draw', 'animation'];
+const views = ['home', 'settings', 'mapping', 'load', 'draw', 'animation', 'scenes'];
 const store = new LocalStore();
 const preferenceKey = 'projectrgb.settings';
 const defaultPalette = ['#F04460', '#FF793F', '#F6CD5A', '#9DEE51', '#52F49D', '#42D6EA', '#5298FF', '#997DFF',
@@ -20,6 +21,7 @@ let language = prefs.language === 'en' ? 'en' : 'de';
 let route = 'home';
 let device = null;
 let connecting = false;
+let lastNanoStatus = '';
 let calibration = { mapping: null, preview: null };
 let camera = null;
 let cameraTicket = 0;
@@ -83,6 +85,13 @@ function failure(error) {
   if (error?.name !== 'AbortError') toast(error?.message, {}, true);
 }
 
+const scenes = createScenePanel({
+  getDevice: () => device,
+  getMapping: () => calibration.mapping,
+  blocked: () => measurement || uploading || animationTransfer,
+  t, failure,
+});
+
 function mappingStats() {
   const points = calibration.mapping?.points;
   return points ? { found: points.filter(Boolean).length, total: points.length } : null;
@@ -93,6 +102,10 @@ function status() {
   const online = device?.online;
   $('device-badge').dataset.state = online ? 'online' : connecting ? 'busy' : 'offline';
   $('ble-unsupported').hidden = !!navigator.bluetooth;
+  $('ble-last').hidden = !!online;
+  $('ble-last').disabled = connecting || !navigator.bluetooth;
+  $('ble-last-status').hidden = !lastNanoStatus || !!online;
+  if (lastNanoStatus) $('ble-last-status').textContent = t(lastNanoStatus);
   $('ble-connect').disabled = connecting || !navigator.bluetooth;
   $('ble-scan-all').hidden = !!online;
   $('ble-scan-all').disabled = connecting || !navigator.bluetooth;
@@ -126,6 +139,7 @@ function status() {
   $('draw-status').dataset.state = drawState === 'drawLive' ? 'online' : 'offline';
   $('storage-state').textContent = t(storageMode);
   animationStatus();
+  scenes.refresh();
 }
 
 function translate() {
@@ -153,9 +167,10 @@ function navigate() {
   status();
 }
 
-async function connectDevice(showAll) {
+async function connectDevice(mode) {
   if (connecting) return;
   if (device?.online) { device.close(); return; }
+  lastNanoStatus = '';
   connecting = true;
   const link = new NanoLink(() => { if (device === link) status(); }, () => {
     if (device !== link) return;
@@ -166,10 +181,22 @@ async function connectDevice(showAll) {
   lastLiveFrame = null;
   status();
   try {
-    if (await link.open(showAll) && drawingActivated) queueLive(true);
+    if (mode === 'last' && prefs.lastNanoId && typeof navigator.bluetooth?.getDevices === 'function') {
+      try { await link.openLast(prefs.lastNanoId); }
+      catch (error) {
+        lastNanoStatus = error.message;
+        return;
+      }
+    } else {
+      // The chooser must open in the original click when Chrome has no remembered grant.
+      await link.open(mode === 'all');
+    }
+    if (link.device.id) preference({ lastNanoId: link.device.id });
+    if (drawingActivated) queueLive(true);
   } finally {
     connecting = false;
     status();
+    if (lastNanoStatus) $('ble-connect').focus();
   }
 }
 
@@ -258,6 +285,7 @@ async function uploadPicture() {
   status();
   try {
     const frame = sampleFrame(pictureContext.getImageData(0, 0, picture.width, picture.height), map);
+    scenes.release();
     await device.upload(packShow([frame], map.points.length));
     if (!device.info.powered) await device.power(true);
     pictureSent = true;
@@ -429,6 +457,7 @@ async function measure(mode) {
   }
 
   try {
+    scenes.release();
     await link.beginMeasurement();
     status();
     if (mode === 'slow') {
@@ -595,6 +624,7 @@ function clearDrawing() {
   renderDrawing();
   if (device?.online && (!calibration.mapping?.points.some(Boolean) ||
       device.info.pixels !== calibration.mapping.points.length)) {
+    scenes.release();
     device.off().catch(failure);
   } else {
     queueLive(true);
@@ -625,8 +655,14 @@ async function sendLive() {
     const previous = lastLiveFrame;
     lastLiveFrame = frame;
     if (frame.every(channel => channel === 0)) {
-      if (previous?.some(Boolean) || !previous) await link.off();
-    } else await link.frame(frame, previous);
+      if (previous?.some(Boolean) || !previous) {
+        scenes.release();
+        await link.off();
+      }
+    } else {
+      scenes.release();
+      await link.frame(frame, previous);
+    }
   } catch (error) {
     lastLiveFrame = null;
     failure(error);
@@ -837,6 +873,7 @@ async function uploadAnimation() {
       frames.push(sampleFrame(context.getImageData(0, 0, canvas.width, canvas.height), map));
     }
     const data = packShow(frames, map.points.length, draft.frames, draft.loop);
+    scenes.release();
     await link.upload(data, signal, (written, total) => {
       animationMessage = t('animationProgress', { percent: Math.floor(written / total * 100) });
       animationStatus();
@@ -938,8 +975,9 @@ document.querySelectorAll('[data-route]').forEach(button => button.addEventListe
 window.addEventListener('hashchange', navigate);
 window.addEventListener('pagehide', () => { measurement?.abort(); animationTransfer?.abort(); stopCamera(); device?.close(); });
 bind('home-button', 'click', () => { location.hash = 'home'; });
-bind('ble-connect', 'click', () => connectDevice(false));
-bind('ble-scan-all', 'click', () => connectDevice(true));
+bind('ble-last', 'click', () => connectDevice('last'));
+bind('ble-connect', 'click', () => connectDevice('chooser'));
+bind('ble-scan-all', 'click', () => connectDevice('all'));
 bind('persist', 'click', persist);
 bind('language', 'change', event => { language = event.target.value; preference({ language }); translate(); });
 bind('power', 'click', async () => {

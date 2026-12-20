@@ -109,6 +109,35 @@ main { padding: clamp(20px, 6vw, 38px) clamp(18px, 5vw, 36px) max(25px, env(safe
 .fields h2 + label { margin-top: 7px; }
 .fields button.primary { margin-top: 6px; }
 .divider { height: 1px; background: var(--border); margin-block: 4px; }
+.scene-options { background: linear-gradient(140deg, #1d2b22, var(--surface) 72%); }
+.scene-options .range-label, .scene-tuning .range-label { margin-top: 0; }
+.scene-direction { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 6px; }
+.scene-direction div { display: grid; gap: 2px; font-size: .88rem; font-weight: 650; }
+.scene-direction small { font-weight: 450; }
+.scene-axes, .scene-map-nav { display: grid; gap: 8px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.scene-axes .button { font-size: 1.24rem; line-height: 1; }
+.scene-axes .button[aria-pressed="true"] { border-color: #69b986; color: var(--green); background: #254333; }
+.scene-strip-icon { font-size: .77rem; letter-spacing: .12em; white-space: nowrap; }
+.scene-list { display: grid; gap: 10px; }
+.scene-tile { border: 1px solid var(--border); border-radius: var(--round); background: var(--surface); }
+.scene-tile:has(.scene-activate[aria-pressed="true"]), .scene-colormap.is-active { border-color: #69b986; }
+.scene-activate {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px;
+  width: 100%; padding: 13px 15px; min-height: 64px; border: 0; border-radius: var(--round) var(--round) 0 0;
+  color: inherit; background: transparent; text-align: left;
+}
+.scene-activate:hover:enabled { background: var(--raised); }
+.scene-activate:disabled { opacity: .68; }
+.scene-activate .card-icon { margin: 0; font-size: 1.2rem; }
+.scene-title { display: grid; gap: 2px; line-height: 1.3; }
+.scene-title strong { font-size: .93rem; }
+.scene-play { color: var(--muted); font-size: 1.24rem; }
+.scene-activate[aria-pressed="true"] .scene-play { color: var(--green); }
+.scene-tuning { border-top: 1px solid var(--border); padding: 10px 15px 3px; }
+.scene-tuning .range-label { gap: 6px; }
+.scene-map-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.scene-map-heading .muted { font-size: .75rem; }
+.scene-map-preview { height: 36px; border-radius: 9px; border: 1px solid #ffffff36; }
 .control-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .control-row input { flex: 1; min-width: 0; }
 .wide-actions { flex-wrap: wrap; align-items: stretch; }

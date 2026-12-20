@@ -226,9 +226,6 @@ static bool command(connection_t *connection, char *line)
     if (count == 1 && !strcmp(action, "PLAY")) {
         return result(connection, player_play());
     }
-    if (count == 1 && !strcmp(action, "BLE_ADV")) {
-        return result(connection, projectrgb_ble_open_window());
-    }
     if (count == 1 && !strcmp(action, "POWER_TOGGLE")) {
         return result(connection, player_toggle_power());
     }

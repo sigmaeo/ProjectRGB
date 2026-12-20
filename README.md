@@ -7,11 +7,13 @@ ESP-IDF-Firmware für 100 adressierbare WS2811-Lämpchen an **G1 / GPIO1**. Die 
 1. Veröffentliche [`docs/`](docs/) in GitHub Pages über **Settings → Pages → Deploy from a branch** und wähle den Branch und **`/docs`**. [GitHub-Pages-Dokumentation](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 2. Flash die aktuelle ESP-IDF-Firmware. Bei einem älteren lokalen `sdkconfig` aktiviere im `menuconfig` Bluetooth mit NimBLE. Eine frische Konfiguration übernimmt die Werte aus `sdkconfig.defaults`. Der NanoC6 erscheint als **RGB-NanoC6** oder mit dem Kurznamen **RGB-Nano**.
 3. Öffne die HTTPS-Adresse in **Google Chrome auf Android**. Halte die Taste am NanoC6 **zwei Sekunden** gedrückt, bis die RGB-LED blau blinkt. Wähle das Gerät in der Webapp unter **Einstellungen → Per Bluetooth verbinden** und bestätige gegebenenfalls die Android-Kopplung. [Chrome zu Web Bluetooth](https://developer.chrome.com/docs/capabilities/bluetooth)
+4. Nach der ersten Verbindung merkt sich die Webapp die Chrome-Geräte-ID für diese Website. Über **Zuletzt verwendeten NanoC6 verbinden** kannst du ein bereits gekoppeltes Gerät direkt wieder verbinden. Falls Chrome die gespeicherte Freigabe nicht liefert oder der NanoC6 nicht erreichbar ist, bleibt der Gerätedialog verfügbar. Für die erneute Auswahl das Suchfenster per Taste öffnen. [MDN zu gespeicherten Bluetooth-Freigaben](https://developer.mozilla.org/en-US/docs/Web/API/Bluetooth/getDevices)
 
 ### Taste und Status-LED
 
-- **Kurz drücken** schaltet die Kette ein oder aus. Beim Ausschalten stoppt eine laufende Show. Beim erneuten Einschalten beginnt sie beim ersten Frame. Ein stehendes oder live gemaltes Bild erscheint wieder. Der Schalter in der Webapp nutzt dasselbe Verhalten.
-- **Zwei Sekunden halten** öffnet oder verlängert das BLE-Suchfenster auf zwei Minuten. Direkt nach dem Start der Firmware läuft ebenfalls ein Suchfenster. Eine bestehende Verbindung bleibt beim Ablauf des Suchfensters aktiv. GPIO9 dient beim Einstecken mit gedrückter Taste auch als Download-Taste. [NanoC6-Dokumentation](https://docs.m5stack.com/en/core/NanoC6)
+- **Kurz drücken** schaltet die Kette ein oder aus. Beim Ausschalten stoppt eine laufende Show oder dynamische Szene. Beim erneuten Einschalten beginnt sie von vorn. Ein stehendes oder live gemaltes Bild erscheint wieder. Der Schalter in der Webapp nutzt dasselbe Verhalten.
+- **Zwei Sekunden halten** öffnet oder verlängert das Koppelfenster auf zwei Minuten. Außerhalb des Fensters nimmt der NanoC6 Wiederverbindungen von bereits gekoppelten Geräten an. Er speichert standardmäßig bis zu drei Kopplungen und hält jeweils eine aktive Verbindung. Eine bestehende Verbindung bleibt beim Ablauf des Suchfensters aktiv. GPIO9 dient beim Einstecken mit gedrückter Taste auch als Download-Taste. [NanoC6-Dokumentation](https://docs.m5stack.com/en/core/NanoC6)
+- **G7** leuchtet dauerhaft, solange das Board mit gestarteter Firmware läuft. Der Schalter der Lichterkette wirkt unabhängig davon. [M5Stack zur G7-LED](https://docs.m5stack.com/en/arduino/m5nanoc6/led)
 - **Blau blinkend** zeigt das Suchfenster an. **Blau dauerhaft** steht für eine BLE-Verbindung. **Grün** erscheint nach dem ersten erfolgreich angenommenen, verschlüsselten Webapp-Befehl. **Weiß** bestätigt das Einschalten der Kette für eine Sekunde. **Rot** meldet einen BLE-Fehler, etwa eine fehlgeschlagene Verschlüsselung oder einen abgelehnten Befehl.
 
 ### Wenn Chrome den NanoC6 nicht findet
@@ -40,6 +42,20 @@ Die Messoptionen bieten **2 Videobilder** pro Zustand mit Mittelwert und **3 Vid
 - **Animation** zeigt die Frames in der Abspielreihenfolge. Pro Frame gibt es Anzeigezeit (3 s), ausgehenden Übergang (0 s) und Pause danach (0 s). Am Griff lassen sich Frames verschieben. Wischen nach links oder **×** löscht einen Frame. **Animation wiederholen** ist beim ersten Öffnen aktiv. Bei einer Dunkelpause liegt die volle Pause zwischen Aus- und Einblenden. Bei einer Wiederholung gilt die Übergangszeit des letzten Frames auch am Schleifenübergang und beim Einblenden des ersten Frames nach dem Start.
 - **Speichern** im Animationseditor lädt ein versioniertes `RGBAnimation.json` mit PNGs und Zeiteinstellungen herunter. **Laden** öffnet die Datei wieder zur Bearbeitung. Beim Übertragen werden die Bilder anhand des aktuellen Mappings neu abgetastet und als RGS1 im Flash gespeichert. Die Show läuft eigenständig auf dem NanoC6 und startet auch nach einem Neustart.
 - **Ein/Aus** schaltet die LED-Ausgabe. **Dauerspeicher** lässt sich in den Einstellungen beim Browser anfordern. Downloads sind zusätzliche Kopien. [MDN zu persistentem Speicher](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist)
+
+### Szenen
+
+Tippe auf den oberen Teil einer Szenenkachel, um den Effekt zu starten. Die Regler darunter ändern die Parameter der laufenden Szene oder bereiten die nächste Aktivierung dieser Kachel vor. Der Helligkeitsregler setzt die Obergrenze für die gesamte Szene. Bei den Colormaps stellt er die Helligkeit des Farbverlaufs ein.
+
+Mit **↕** und **↔** laufen die Effekte entlang der Höhen- oder Breitenreihenfolge des LED-Mappings. LEDs ohne Position bleiben dabei dunkel. Die dritte Option folgt den LED-Nummern und funktioniert auch ohne Mapping. Der Schalter kehrt die gewählte Reihenfolge um. Die 54 Scilab-Colormaps lassen sich unten durchblättern und separat senden. [Scilab-Colormaps](https://help.scilab.org/predefined_colormaps)
+
+Die neun dynamischen Effekte laufen nach dem Start eigenständig auf dem NanoC6. Effekte und Colormaps liegen im RAM. Nach einem Neustart lädt der NanoC6 wieder die zuletzt im Flash gespeicherte Show.
+
+This product includes color specifications and designs developed by Cynthia Brewer (http://colorbrewer.org/). [ColorBrewer-Lizenzhinweis](LICENSES/ColorBrewer-LICENSE.txt), [Apache-2.0-Lizenztext](LICENSES/Apache-2.0.txt)
+
+Turbo stammt von Anton Mikhailov (Copyright 2019 Google LLC) und steht unter Apache 2.0. Die Farbwerte sind hier als 8-Bit-RGB-Hexwerte gespeichert. [Turbo-Quelle](https://gist.github.com/mikhailov-work/ee72ba4191942acecc03fe6da94fc73f), [Apache-2.0-Lizenztext](LICENSES/Apache-2.0.txt)
+
+Coolwarm basiert auf Farbwerten von Kenneth Moreland. Moreland verweist für seine Palette „Smooth Cool Warm“ auf die BSD-Lizenz von ParaView. [Morelands Lizenzhinweis](https://www.kennethmoreland.com/color-advice/#smooth-cool-warm), [ParaView-Lizenztext](LICENSES/ParaView-BSD-3-Clause.txt)
 
 ## In Betrieb nehmen
 

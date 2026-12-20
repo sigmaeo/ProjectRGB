@@ -6,26 +6,62 @@ const STATUS = 'b2e40005-f390-4c8d-b8ab-21f8815a891a';
 
 export class NanoLink {
   #queue = Promise.resolve();
+  #listeners;
 
   constructor(onClose, onInfo) { this.onClose = onClose; this.onInfo = onInfo; }
   get online() { return !!this.info && this.device?.gatt.connected; }
 
   async open(showAll = false) {
     if (!navigator.bluetooth) throw new Error('bluetoothUnavailable');
+    let device;
     try {
       const options = showAll ? { acceptAllDevices: true } : {
         filters: [{ services: [BLE_SERVICE] }, { namePrefix: 'RGB-Nano' }, { namePrefix: 'ProjectRGB' }],
       };
-      this.device = await navigator.bluetooth.requestDevice({ ...options, optionalServices: [BLE_SERVICE] });
+      device = await navigator.bluetooth.requestDevice({ ...options, optionalServices: [BLE_SERVICE] });
     } catch (error) {
       throw new Error(error.name === 'NotFoundError' ? 'bluetoothNotSelected' : 'bluetoothPermission');
     }
+    return this.#connect(device);
+  }
+
+  async openLast(id) {
+    if (!id || typeof navigator.bluetooth?.getDevices !== 'function') throw new Error('lastNanoChooser');
+    const devices = await navigator.bluetooth.getDevices().catch(() => []);
+    const device = devices.find(item => item.id === id);
+    if (!device) throw new Error('lastNanoChooser');
+    const abort = new AbortController();
+    let timer;
+    try {
+      return await Promise.race([
+        this.#connect(device, abort.signal),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('lastNanoUnreachable'));
+            abort.abort();
+            this.close();
+          }, 8000);
+        }),
+      ]);
+    } catch {
+      throw new Error('lastNanoUnreachable');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #connect(device, signal) {
+    this.device = device;
+    const listeners = new AbortController();
+    this.#listeners = listeners;
     try {
       this.device.addEventListener('gattserverdisconnected', () => {
         this.info = null;
+        listeners.abort();
         this.onClose?.();
-      });
+      }, { signal: listeners.signal });
       const server = await this.device.gatt.connect();
+      signal?.throwIfAborted();
       const service = await server.getPrimaryService(BLE_SERVICE).catch(error => {
         if (error.name === 'NotFoundError') throw new Error('deviceService');
         throw error;
@@ -33,19 +69,22 @@ export class NanoLink {
       this.readInfo = await service.getCharacteristic(INFO);
       this.control = await service.getCharacteristic(CONTROL);
       this.phase = await service.getCharacteristic(PHASE);
+      signal?.throwIfAborted();
       // The first encrypted write allows Android to complete pairing before a long transfer.
       await this.control.writeValueWithResponse(Uint8Array.of(6));
       const status = await service.getCharacteristic(STATUS).catch(() => null);
       if (status?.properties?.notify) {
         status.addEventListener('characteristicvaluechanged', event => {
           if (this.#applyInfo(event.target.value)) this.onInfo?.();
-        });
+        }, { signal: listeners.signal });
         await status.startNotifications().catch(() => {});
       }
-      if (!this.#applyInfo(await this.readInfo.readValue())) throw new Error('protocolError');
+      const info = await this.readInfo.readValue();
+      signal?.throwIfAborted();
+      if (!this.#applyInfo(info)) throw new Error('protocolError');
       return this.info;
     } catch (error) {
-      this.close();
+      if (!signal?.aborted) this.close();
       throw new Error(['protocolError', 'deviceService'].includes(error.message) ? error.message : 'connectionError');
     }
   }
@@ -59,7 +98,13 @@ export class NanoLink {
     return true;
   }
 
-  close() { this.device?.gatt.disconnect(); }
+  close() {
+    this.#listeners?.abort();
+    const connected = this.online;
+    this.info = null;
+    this.device?.gatt.disconnect();
+    if (connected) this.onClose?.();
+  }
 
   #serialize(action) {
     const operation = this.#queue.then(async () => {
@@ -95,6 +140,15 @@ export class NanoLink {
     });
   }
   endMeasurement() { return this.#command(11); }
+
+  scene(effect, brightness, controls, order) {
+    const positions = new Uint8Array(order.length * 2);
+    const view = new DataView(positions.buffer);
+    order.forEach((led, i) => view.setUint16(2 * i, led, true));
+    return this.#transfer(Uint8Array.of(14, effect, brightness, ...controls, order.length & 255, order.length >> 8), positions);
+  }
+
+  updateScene(effect, brightness, controls) { return this.#command(15, effect, brightness, ...controls); }
 
   burst(period, states, onPhase, signal) {
     return this.#serialize(async () => {
