@@ -1,9 +1,11 @@
-import { DEFAULT_HOST, NanoLink, LocalStore, address, discoverDevice, validateMapping, sampleFrame,
-  locatePoint, hsvToHex, hexToHsv } from './core.mjs';
+import { LocalStore, validateMapping, sampleFrame, locatePoint, hsvToHex, hexToHsv } from './core.mjs';
+import { NanoLink } from './ble.mjs';
+import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from './mapping.mjs';
+import { MAX_FRAMES, MAX_FILE, MAX_MS, animationDocument, validateAnimation, packShow, filename } from './animation.mjs';
 import { strings } from './strings.mjs';
 
 const $ = id => document.getElementById(id);
-const views = ['home', 'settings', 'mapping', 'load', 'draw'];
+const views = ['home', 'settings', 'mapping', 'load', 'draw', 'animation'];
 const store = new LocalStore();
 const preferenceKey = 'projectrgb.settings';
 const defaultPalette = ['#F04460', '#FF793F', '#F6CD5A', '#9DEE51', '#52F49D', '#42D6EA', '#5298FF', '#997DFF',
@@ -22,6 +24,13 @@ let calibration = { mapping: null, preview: null };
 let camera = null;
 let cameraTicket = 0;
 let measurement = null;
+const fullCrop = { left: 0, top: 0, right: 1, bottom: 1 };
+let crop = { ...fullCrop };
+let animation = { frames: [], loop: true };
+let animationTransfer = null;
+let animationMessage = '';
+let animationDrag;
+let lastDrawSave = Number(prefs.lastDrawSave) || 0;
 let pictureReady = false;
 let uploading = false;
 let pictureSent = false;
@@ -83,6 +92,11 @@ function status() {
   const stats = mappingStats();
   const online = device?.online;
   $('device-badge').dataset.state = online ? 'online' : connecting ? 'busy' : 'offline';
+  $('ble-unsupported').hidden = !!navigator.bluetooth;
+  $('ble-connect').disabled = connecting || !navigator.bluetooth;
+  $('ble-scan-all').hidden = !!online;
+  $('ble-scan-all').disabled = connecting || !navigator.bluetooth;
+  $('ble-connect').textContent = t(online ? 'disconnect' : connecting ? 'connecting' : 'connect');
   $('device-label').textContent = t(online ? 'online' : connecting ? 'connecting' : 'offline');
   $('power').setAttribute('aria-checked', String(!!(online && device.info.powered)));
   $('power').disabled = !online || toggling;
@@ -95,7 +109,10 @@ function status() {
   $('camera-restriction').hidden = canMap;
   $('camera-start').disabled = !canMap || !!measurement;
   $('camera-start').textContent = t(camera ? 'cameraStop' : 'cameraStart');
-  $('measure').disabled = !camera || !online || !!measurement;
+  $('measure').disabled = $('fast-measure').disabled = !camera || !online || !!measurement;
+  $('crop-reset').disabled = !!measurement;
+  $('crop-box').classList.toggle('locked', !!measurement);
+  $('load-to-animation').disabled = !pictureReady;
   $('measure-cancel').hidden = !measurement;
   const matching = online && stats?.total === device.info.pixels;
   $('upload-picture').disabled = !pictureReady || !matching || !stats?.found || uploading;
@@ -108,6 +125,7 @@ function status() {
   $('draw-status').textContent = t(drawState);
   $('draw-status').dataset.state = drawState === 'drawLive' ? 'online' : 'offline';
   $('storage-state').textContent = t(storageMode);
+  animationStatus();
 }
 
 function translate() {
@@ -116,6 +134,7 @@ function translate() {
   document.querySelectorAll('[data-t]').forEach(element => { element.textContent = t(element.dataset.t); });
   document.querySelectorAll('[data-label]').forEach(element => { element.setAttribute('aria-label', t(element.dataset.label)); });
   renderPalette();
+  renderAnimation();
   status();
 }
 
@@ -134,46 +153,23 @@ function navigate() {
   status();
 }
 
-async function connectDevice(host, token) {
+async function connectDevice(showAll) {
   if (connecting) return;
+  if (device?.online) { device.close(); return; }
   connecting = true;
-  const old = device;
-  const link = new NanoLink(() => { if (device === link) status(); });
+  const link = new NanoLink(() => { if (device === link) status(); }, () => {
+    if (device !== link) return;
+    if (!link.info.powered) measurement?.abort();
+    status();
+  });
   device = link;
-  old?.close();
   lastLiveFrame = null;
   status();
   try {
-    await link.open(host, token);
-    if (drawingActivated) queueLive(true);
+    if (await link.open(showAll) && drawingActivated) queueLive(true);
   } finally {
     connecting = false;
     status();
-  }
-}
-
-async function settings(event) {
-  event.preventDefault();
-  const host = address($('address').value);
-  const token = $('token').value.trim();
-  if (!/^[\w-]{32}$/.test(token)) throw new Error('tokenError');
-  preference({ host, token });
-  $('address').value = host;
-  await connectDevice(host, token);
-}
-
-async function discover() {
-  const button = $('discover');
-  button.disabled = true;
-  button.textContent = t('locating');
-  try {
-    const host = await discoverDevice([$('address').value, prefs.host, location.host]);
-    $('address').value = host;
-    preference({ host });
-    toast('discoveryFound', { host });
-  } finally {
-    button.disabled = false;
-    button.textContent = t('discover');
   }
 }
 
@@ -207,6 +203,7 @@ function applyCalibration() {
   background.hidden = !backgroundURL;
   if (backgroundURL) background.src = backgroundURL;
   else background.removeAttribute('src');
+  refreshCameraResult();
   const map = calibration.mapping;
   const width = map?.width ?? 600, height = map?.height ?? 780;
   const scale = 900 / Math.max(width, height);
@@ -261,7 +258,7 @@ async function uploadPicture() {
   status();
   try {
     const frame = sampleFrame(pictureContext.getImageData(0, 0, picture.width, picture.height), map);
-    await device.frame(frame, true);
+    await device.upload(packShow([frame], map.points.length));
     if (!device.info.powered) await device.power(true);
     pictureSent = true;
     toast('pictureSent');
@@ -279,13 +276,14 @@ async function toggleCamera() {
   $('camera-start').disabled = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-      facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 },
+      facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 60 },
     } });
     if (ticket !== cameraTicket || route !== 'mapping') {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
     camera = stream;
+    refreshCameraResult();
     video.srcObject = stream;
     video.hidden = false;
     $('camera-placeholder').hidden = true;
@@ -293,6 +291,8 @@ async function toggleCamera() {
     if (ticket !== cameraTicket) return;
     if (!video.videoWidth || !video.videoHeight) throw new Error('cameraError');
     $('camera-stage').style.setProperty('--media-aspect', `${video.videoWidth} / ${video.videoHeight}`);
+    $('camera-crop').hidden = $('crop-actions').hidden = false;
+    layoutCrop();
   } catch {
     if (ticket === cameraTicket) {
       stopCamera();
@@ -303,15 +303,37 @@ async function toggleCamera() {
   }
 }
 
+function refreshCameraResult() {
+  const result = $('camera-result');
+  result.hidden = !!camera || !backgroundURL;
+  if (backgroundURL) result.src = backgroundURL;
+  else result.removeAttribute('src');
+  $('camera-placeholder').hidden = !!camera || !result.hidden;
+  if (!camera && calibration.viewAspect) $('camera-stage').style.setProperty('--media-aspect', calibration.viewAspect);
+}
+
 function stopCamera() {
   cameraTicket++;
   camera?.getTracks().forEach(track => track.stop());
   camera = null;
   video.srcObject = null;
-  video.hidden = true;
-  cameraPoints.hidden = true;
-  $('camera-placeholder').hidden = false;
+  video.hidden = cameraPoints.hidden = $('camera-crop').hidden = $('crop-actions').hidden = true;
+  refreshCameraResult();
   status();
+}
+
+function layoutCrop() {
+  if (!camera || !video.videoWidth) return;
+  const region = $('camera-crop');
+  const width = video.clientWidth, height = video.clientHeight;
+  const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+  const fittedWidth = video.videoWidth * scale, fittedHeight = video.videoHeight * scale;
+  Object.assign(region.style, { left: `${(width - fittedWidth) / 2}px`, top: `${(height - fittedHeight) / 2}px`,
+    width: `${fittedWidth}px`, height: `${fittedHeight}px` });
+  const box = { left: `${crop.left * 100}%`, top: `${crop.top * 100}%`,
+    width: `${(crop.right - crop.left) * 100}%`, height: `${(crop.bottom - crop.top) * 100}%` };
+  Object.assign($('crop-box').style, box);
+  Object.assign(cameraPoints.style, box);
 }
 
 function delay(ms, signal) {
@@ -324,10 +346,10 @@ function delay(ms, signal) {
 }
 
 function freshFrame(signal) {
-  if (!video.requestVideoFrameCallback) return delay(40, signal);
+  if (!video.requestVideoFrameCallback) return delay(40, signal).then(() => performance.now());
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const frame = video.requestVideoFrameCallback(() => finish(resolve));
+    const frame = video.requestVideoFrameCallback(now => finish(resolve, now));
     const timeout = setTimeout(() => finish(reject, new Error('cameraTimeout')), 1800);
     const abort = () => finish(reject, signal.reason);
     function finish(callback, value) {
@@ -360,78 +382,128 @@ function markPoint(context, point, index, width) {
   context.fillText(index, x + dot + 2, Math.max(7, y - dot - 2));
 }
 
-async function measure() {
+async function measure(mode) {
   if (!camera || !device?.online || measurement) return;
   const link = device;
   const controller = new AbortController();
   const signal = controller.signal;
   measurement = controller;
   const sourceWidth = video.videoWidth, sourceHeight = video.videoHeight;
-  const [width, height] = fitSize(sourceWidth, sourceHeight, 640);
+  const area = cropPixels(crop, sourceWidth, sourceHeight);
+  const [width, height] = fitSize(area.width, area.height, 640);
   const capture = document.createElement('canvas');
   capture.width = cameraPoints.width = width;
   capture.height = cameraPoints.height = height;
   const captureContext = capture.getContext('2d', { willReadFrequently: true });
   const markers = cameraPoints.getContext('2d');
-  const settle = clamp(Number($('settle').value) || 150, 60, 1500);
+  const settle = clamp(Number($('settle').value) || 150, 20, 1500);
   const threshold = clamp(Number($('threshold').value) || 20, 5, 200);
+  const samples = Number($('camera-samples').value) === 3 ? 3 : 2;
   const total = link.info.pixels;
-  const points = [];
-  let found = 0, previewBase;
+  const bits = Math.ceil(Math.log2(total + 1));
+  const states = mode === 'slow' ? total : 2 + bits * (mode === 'temporal' ? 1 : 2);
   const progress = $('measure-progress');
-  progress.max = total;
+  const message = $('measure-status');
+  let previewBase, points, completed = false;
+  const start = performance.now();
+  progress.max = states;
   progress.value = 0;
-  progress.hidden = $('measure-status').hidden = cameraPoints.hidden = false;
+  progress.hidden = message.hidden = cameraPoints.hidden = false;
   status();
 
-  async function captureFrame(wait) {
+  async function snapshot(wait) {
     await delay(wait, signal);
-    await freshFrame(signal);
-    signal.throwIfAborted();
-    if (video.videoWidth !== sourceWidth || video.videoHeight !== sourceHeight) throw new Error('cameraChanged');
-    captureContext.drawImage(video, 0, 0, width, height);
-    return captureContext.getImageData(0, 0, width, height);
+    const frames = [];
+    for (let i = 0; i < samples; i++) {
+      await freshFrame(signal);
+      signal.throwIfAborted();
+      if (video.videoWidth !== sourceWidth || video.videoHeight !== sourceHeight) throw new Error('cameraChanged');
+      captureContext.drawImage(video, area.x, area.y, area.width, area.height, 0, 0, width, height);
+      frames.push(captureContext.getImageData(0, 0, width, height).data);
+    }
+    return new ImageData(combineCameraFrames(frames), width, height);
+  }
+
+  function step(index) {
+    message.textContent = t('measuringFast', { current: index + 1, total: states });
   }
 
   try {
-    await link.request('OFF');
-    await link.power(true);
+    await link.beginMeasurement();
     status();
-    for (let index = 0; index < total; index++) {
-      signal.throwIfAborted();
-      $('measure-status').textContent = t('measuring', { current: index + 1, total, found });
-      if (index) await link.request('OFF');
-      const dark = await captureFrame(index ? settle : Math.max(500, settle));
-      if (!index) previewBase = dark;
-      await link.request(`PIXEL ${index} C0C0C000 1`);
-      const lit = await captureFrame(settle);
-      const point = locatePoint(dark.data, lit.data, width, height, threshold);
-      points.push(point);
-      if (point) { markPoint(markers, point, index, width); found++; }
-      progress.value = index + 1;
+    if (mode === 'slow') {
+      points = [];
+      let found = 0;
+      for (let index = 0; index < total; index++) {
+        signal.throwIfAborted();
+        message.textContent = t('measuring', { current: index + 1, total, found });
+        if (index) await link.off();
+        const dark = await snapshot(index ? settle : Math.max(500, settle));
+        if (!index) previewBase = dark;
+        await link.pixel(index);
+        const lit = await snapshot(settle);
+        const point = locatePoint(dark.data, lit.data, width, height, threshold);
+        points.push(point);
+        if (point) { markPoint(markers, point, index, width); found++; }
+        progress.value = index + 1;
+      }
+    } else {
+      let decoder, firstColor;
+      async function processPhase(phase, wait) {
+        step(phase);
+        const frame = await snapshot(wait);
+        if (phase === 0) previewBase = frame;
+        else if (phase === 1) decoder = new FastDecoder(previewBase.data, frame.data, width, height, total, threshold);
+        else if (mode === 'temporal') decoder.bit(phase - 2, frame.data);
+        else if (phase % 2 === 0) firstColor = frame.data;
+        else decoder.bit((phase - 3) / 2, firstColor, frame.data);
+        progress.value = phase + 1;
+      }
+      if (mode === 'burst') {
+        await delay(500, signal);
+        const first = await freshFrame(signal);
+        for (let index = 0; index < 3; index++) await freshFrame(signal);
+        const interval = clamp((performance.now() - first) / 3, 16, 200);
+        const period = Math.min(2500, Math.ceil(settle + (samples + 2) * interval + 35));
+        await link.burst(period, states, phase => processPhase(phase, settle), signal);
+      } else {
+        const variant = mode === 'temporal' ? 1 : 2;
+        await processPhase(0, Math.max(500, settle));
+        await link.pattern(variant, 255);
+        await processPhase(1, settle);
+        for (let bit = 0; bit < bits; bit++) {
+          signal.throwIfAborted();
+          await link.pattern(variant, bit);
+          await processPhase((variant === 1 ? bit : 2 * bit) + 2, settle);
+          if (variant === 2) {
+            await link.pattern(variant, bit, true);
+            await processPhase(2 * bit + 3, settle);
+          }
+        }
+      }
+      points = decoder.points();
+      points.forEach((point, index) => { if (point) markPoint(markers, point, index, width); });
     }
     signal.throwIfAborted();
-    if (!found) {
-      $('measure-status').textContent = t('noneFound');
-      return;
-    }
+    completed = true;
+    const found = points.filter(Boolean).length;
+    if (!found) { message.textContent = t('noneFound'); return; }
     const mapping = validateMapping({ version: 1, width, height, points });
     captureContext.putImageData(previewBase, 0, 0);
-    captureContext.drawImage(cameraPoints, 0, 0);
-    await link.request('OFF');
+    captureContext.drawImage(cameraPoints, 0, 0, width, height);
     const preview = await imageBlob(capture);
     signal.throwIfAborted();
-    await saveCalibration({ mapping, preview });
-    $('measure-status').textContent = `${t('mappingFound', { found, total })}${found < total ? ` · ${t('someMissing')}` : ''}`;
+    await saveCalibration({ mapping, preview, viewAspect: `${sourceWidth} / ${sourceHeight}` });
+    const seconds = new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format((performance.now() - start) / 1000);
+    message.textContent = `${t('mappingTimed', { found, total, seconds })}${found < total ? ` · ${t('someMissing')}` : ''}`;
   } catch (error) {
-    if (signal.aborted) $('measure-status').textContent = t('measureCancelled');
-    else {
-      $('measure-status').textContent = t(error.message);
-      throw error;
-    }
+    if (signal.aborted) message.textContent = t('measureCancelled');
+    else { message.textContent = t(error.message); throw error; }
   } finally {
-    if (link.online) await link.request('OFF').catch(() => {});
+    if (link.online) await link.endMeasurement().catch(() => {});
     measurement = null;
+    if (completed) stopCamera();
+    else cameraPoints.hidden = true;
     status();
     if (route === 'draw' && drawingActivated) queueLive(true);
   }
@@ -523,7 +595,7 @@ function clearDrawing() {
   renderDrawing();
   if (device?.online && (!calibration.mapping?.points.some(Boolean) ||
       device.info.pixels !== calibration.mapping.points.length)) {
-    device.request('OFF').catch(failure);
+    device.off().catch(failure);
   } else {
     queueLive(true);
   }
@@ -550,9 +622,11 @@ async function sendLive() {
     sampleContext.clearRect(0, 0, width, height);
     sampleContext.drawImage(drawing, 0, 0, width, height);
     const frame = sampleFrame(sampleContext.getImageData(0, 0, width, height), map);
-    if (lastLiveFrame && frame.every((channel, index) => channel === lastLiveFrame[index])) return;
+    const previous = lastLiveFrame;
     lastLiveFrame = frame;
-    await link.frame(frame);
+    if (frame.every(channel => channel === 0)) {
+      if (previous?.some(Boolean) || !previous) await link.off();
+    } else await link.frame(frame, previous);
   } catch (error) {
     lastLiveFrame = null;
     failure(error);
@@ -564,15 +638,219 @@ async function sendLive() {
 
 async function saveDrawing() {
   finishStroke();
+  const blob = await imageBlob(blackCanvas(drawing));
+  lastDrawSave = Math.max(Math.floor(Date.now() / 1000) * 1000, lastDrawSave + 1000);
+  preference({ lastDrawSave });
+  download(blob, filename(new Date(lastDrawSave), 'RGBFrame', 'png'));
+  toast('savedPng');
+}
+
+function blackCanvas(source) {
   const canvas = document.createElement('canvas');
-  canvas.width = drawing.width;
-  canvas.height = drawing.height;
+  [canvas.width, canvas.height] = fitSize(source.width, source.height, 1200);
   const context = canvas.getContext('2d', { alpha: false });
   context.fillStyle = '#000';
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(drawing, 0, 0);
-  download(await imageBlob(canvas), `projectrgb-${new Date().toISOString().slice(0, 10)}.png`);
-  toast('savedPng');
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function animationStatus() {
+  const count = animation.frames.length, busy = !!animationTransfer;
+  $('home-animation').textContent = count ? t('animationCount', { count }) : t('animationHint');
+  $('animation-empty').hidden = !!count;
+  $('animation-loop').checked = animation.loop;
+  $('animation-loop').disabled = $('animation-open').disabled = busy;
+  $('animation-clear').disabled = $('animation-save').disabled = !count || busy;
+  const matching = device?.online && calibration.mapping?.points.length === device.info.pixels &&
+    calibration.mapping.points.some(Boolean);
+  $('animation-upload').disabled = !count || !matching || busy;
+  $('animation-cancel').hidden = !busy;
+  const message = animationMessage || (count && !matching ? !device?.online ? t('disconnected') : t('mappingRequired') : '');
+  $('animation-status').hidden = !message;
+  $('animation-status').textContent = message;
+}
+
+function addAnimationFrame(source) {
+  if (animationTransfer) return;
+  if (animation.frames.length >= MAX_FRAMES) throw new Error('animationFull');
+  const image = blackCanvas(source).toDataURL('image/png');
+  if (animation.frames.reduce((bytes, frame) => bytes + frame.image.length, image.length) + 128 * (animation.frames.length + 1) > MAX_FILE) {
+    throw new Error('animationFull');
+  }
+  animation.frames.push({ image, hold: 3000, fade: 0, pause: 0 });
+  animationMessage = '';
+  renderAnimation();
+  toast('frameAdded');
+}
+
+function moveAnimationFrame(from, to, focus = false) {
+  if (animationTransfer || from === to || to < 0 || to >= animation.frames.length) return;
+  const [frame] = animation.frames.splice(from, 1);
+  animation.frames.splice(to, 0, frame);
+  animationMessage = '';
+  renderAnimation();
+  if (focus) $('animation-list').children[to]?.querySelector('.frame-grip').focus();
+}
+
+function deleteAnimationFrame(index) {
+  if (animationTransfer) return;
+  animation.frames.splice(index, 1);
+  animationMessage = '';
+  renderAnimation();
+}
+
+function wireFrameGestures(row, card, grip, index) {
+  grip.addEventListener('keydown', event => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    moveAnimationFrame(index, index + (event.key === 'ArrowUp' ? -1 : 1), true);
+  });
+  grip.addEventListener('pointerdown', event => {
+    if (animationTransfer || event.button !== 0) return;
+    grip.setPointerCapture(event.pointerId);
+    animationDrag = { id: event.pointerId, to: index };
+    row.classList.add('dragging');
+  });
+  grip.addEventListener('pointermove', event => {
+    if (animationDrag?.id !== event.pointerId) return;
+    if (event.clientY < 60) window.scrollBy(0, -16);
+    if (event.clientY > window.innerHeight - 60) window.scrollBy(0, 16);
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-frame]');
+    if (!target) return;
+    animationDrag.to = Number(target.dataset.frame);
+    $('animation-list').querySelector('.drop-target')?.classList.remove('drop-target');
+    if (target !== row) target.classList.add('drop-target');
+  });
+  function finishDrag(event) {
+    if (animationDrag?.id !== event.pointerId) return;
+    const { to } = animationDrag;
+    animationDrag = null;
+    row.classList.remove('dragging');
+    $('animation-list').querySelector('.drop-target')?.classList.remove('drop-target');
+    if (event.type === 'pointerup') moveAnimationFrame(index, to);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) grip.addEventListener(type, finishDrag);
+
+  let swipe;
+  card.addEventListener('pointerdown', event => {
+    if (animationTransfer || event.pointerType !== 'touch' || event.target.closest('button,input,label')) return;
+    swipe = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    card.setPointerCapture(event.pointerId);
+  });
+  card.addEventListener('pointermove', event => {
+    if (swipe?.id !== event.pointerId) return;
+    const dx = event.clientX - swipe.x, dy = Math.abs(event.clientY - swipe.y);
+    if (dy < Math.abs(dx)) card.style.transform = `translateX(${clamp(dx, -100, 0)}px)`;
+  });
+  function finishSwipe(event) {
+    if (swipe?.id !== event.pointerId) return;
+    const remove = event.type === 'pointerup' && swipe.x - event.clientX > 82 && Math.abs(event.clientY - swipe.y) < 60;
+    swipe = null;
+    card.style.transform = '';
+    if (remove) deleteAnimationFrame(index);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) card.addEventListener(type, finishSwipe);
+}
+
+function renderAnimation() {
+  const list = $('animation-list');
+  list.replaceChildren(...animation.frames.map((frame, index) => {
+    const row = document.createElement('li');
+    row.dataset.frame = index;
+    const card = document.createElement('article');
+    card.className = 'animation-card';
+    const preview = document.createElement('div');
+    preview.className = 'animation-thumb';
+    const image = new Image();
+    image.alt = '';
+    image.loading = 'lazy';
+    image.src = frame.image;
+    const number = document.createElement('span');
+    number.textContent = t('frameNumber', { number: index + 1 });
+    preview.append(image, number);
+    const fields = document.createElement('div');
+    fields.className = 'frame-timings';
+    for (const [key, title] of [['hold', 'holdTime'], ['fade', 'fadeTime'], ['pause', 'pauseTime']]) {
+      const label = document.createElement('label');
+      const name = document.createElement('span');
+      name.textContent = t(title);
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.inputMode = 'decimal';
+      input.min = key === 'hold' ? '.001' : '0';
+      input.max = MAX_MS / 1000;
+      input.step = '.001';
+      input.value = frame[key] / 1000;
+      input.dataset.timing = key;
+      input.addEventListener('change', () => {
+        const valid = Number.isFinite(input.valueAsNumber);
+        if (valid) frame[key] = clamp(Math.round(input.valueAsNumber * 1000), key === 'hold' ? 1 : 0, MAX_MS);
+        input.value = frame[key] / 1000;
+        animationMessage = '';
+        animationStatus();
+      });
+      label.append(name, input);
+      fields.append(label);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'frame-actions';
+    const grip = document.createElement('button');
+    grip.type = 'button';
+    grip.className = 'frame-grip';
+    grip.textContent = '☰';
+    grip.setAttribute('aria-label', t('moveFrame', { number: index + 1 }));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'frame-delete';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', t('deleteFrame', { number: index + 1 }));
+    remove.addEventListener('click', () => deleteAnimationFrame(index));
+    actions.append(grip, remove);
+    card.append(preview, fields, actions);
+    row.append(card);
+    wireFrameGestures(row, card, grip, index);
+    return row;
+  }));
+  animationStatus();
+}
+
+async function uploadAnimation() {
+  const map = requireMapping();
+  const link = device;
+  const draft = animationDocument(animation.frames, animation.loop);
+  const transfer = new AbortController();
+  animationTransfer = transfer;
+  const signal = transfer.signal;
+  animationMessage = t('uploading');
+  animationStatus();
+  try {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    const frames = [];
+    for (const frame of draft.frames) {
+      signal.throwIfAborted();
+      const bitmap = await decode(await (await fetch(frame.image, { signal })).blob());
+      [canvas.width, canvas.height] = fitSize(bitmap.width, bitmap.height, 1200);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      frames.push(sampleFrame(context.getImageData(0, 0, canvas.width, canvas.height), map));
+    }
+    const data = packShow(frames, map.points.length, draft.frames, draft.loop);
+    await link.upload(data, signal, (written, total) => {
+      animationMessage = t('animationProgress', { percent: Math.floor(written / total * 100) });
+      animationStatus();
+    });
+    if (!link.info.powered) await link.power(true);
+    animationMessage = t('animationSent');
+    toast('animationSent');
+  } catch (error) {
+    animationMessage = t(signal.aborted ? 'uploadCancelled' : error.message);
+    if (!signal.aborted) throw error;
+  } finally {
+    animationTransfer = null;
+    status();
+  }
 }
 
 function updateBrush() {
@@ -658,13 +936,10 @@ function filePicker(button, id, callback) {
 
 document.querySelectorAll('[data-route]').forEach(button => button.addEventListener('click', () => { location.hash = button.dataset.route; }));
 window.addEventListener('hashchange', navigate);
-window.addEventListener('pagehide', () => { measurement?.abort(); stopCamera(); device?.close(!!measurement); });
-window.addEventListener('pageshow', event => {
-  if (event.persisted && prefs.host && prefs.token) connectDevice(prefs.host, prefs.token).catch(failure);
-});
+window.addEventListener('pagehide', () => { measurement?.abort(); animationTransfer?.abort(); stopCamera(); device?.close(); });
 bind('home-button', 'click', () => { location.hash = 'home'; });
-bind('settings-form', 'submit', settings);
-bind('discover', 'click', discover);
+bind('ble-connect', 'click', () => connectDevice(false));
+bind('ble-scan-all', 'click', () => connectDevice(true));
 bind('persist', 'click', persist);
 bind('language', 'change', event => { language = event.target.value; preference({ language }); translate(); });
 bind('power', 'click', async () => {
@@ -674,8 +949,44 @@ bind('power', 'click', async () => {
   try { await device.power(!device.info.powered); } finally { toggling = false; status(); }
 });
 bind('camera-start', 'click', toggleCamera);
-bind('measure', 'click', measure);
+bind('measure', 'click', () => measure('slow'));
+bind('fast-measure', 'click', () => $('fast-dialog').showModal());
+for (const mode of ['temporal', 'colors', 'burst']) {
+  bind(`fast-${mode}`, 'click', () => { $('fast-dialog').close(); return measure(mode); });
+}
 bind('measure-cancel', 'click', () => measurement?.abort());
+bind('crop-reset', 'click', () => { crop = { ...fullCrop }; layoutCrop(); });
+new ResizeObserver(layoutCrop).observe($('camera-stage'));
+video.addEventListener('resize', layoutCrop);
+document.querySelectorAll('[data-corner]').forEach(handle => {
+  let grab;
+  function move(event) {
+    const rect = $('camera-crop').getBoundingClientRect();
+    crop = resizeCrop(crop, handle.dataset.corner, (event.clientX - rect.x) / rect.width + grab.x,
+      (event.clientY - rect.y) / rect.height + grab.y);
+    layoutCrop();
+  }
+  handle.addEventListener('pointerdown', event => {
+    if (measurement || event.button !== 0) return;
+    const rect = $('camera-crop').getBoundingClientRect();
+    const corner = handle.dataset.corner;
+    grab = { x: crop[corner.includes('w') ? 'left' : 'right'] - (event.clientX - rect.x) / rect.width,
+      y: crop[corner.includes('n') ? 'top' : 'bottom'] - (event.clientY - rect.y) / rect.height };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => { if (handle.hasPointerCapture(event.pointerId)) move(event); });
+  handle.addEventListener('keydown', event => {
+    const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const direction = directions[event.key];
+    if (measurement || !direction) return;
+    event.preventDefault();
+    const corner = handle.dataset.corner;
+    const x = crop[corner.includes('w') ? 'left' : 'right'];
+    const y = crop[corner.includes('n') ? 'top' : 'bottom'];
+    crop = resizeCrop(crop, corner, x + direction[0] * .02, y + direction[1] * .02);
+    layoutCrop();
+  });
+});
 bind('mapping-export', 'click', () => download(new Blob([JSON.stringify(calibration.mapping, null, 2) + '\n'], { type: 'application/json' }), 'mapping.json'));
 bind('preview-export', 'click', () => download(calibration.preview, 'led-punkte.png'));
 filePicker('mapping-import', 'mapping-file', async file => {
@@ -698,6 +1009,30 @@ filePicker('preview-import', 'background-file', async file => {
 filePicker('draw-background-import', 'background-file');
 filePicker('choose-picture', 'image-file', loadPicture);
 bind('upload-picture', 'click', uploadPicture);
+bind('load-to-animation', 'click', () => { if (pictureReady) addAnimationFrame(picture); });
+bind('draw-to-animation', 'click', () => { finishStroke(); addAnimationFrame(drawing); });
+bind('animation-loop', 'change', event => { animation.loop = event.target.checked; });
+bind('animation-clear', 'click', () => {
+  if (window.confirm(t('confirmClearAnimation'))) {
+    animation.frames = [];
+    animationMessage = '';
+    renderAnimation();
+  }
+});
+bind('animation-save', 'click', () => {
+  const document = JSON.stringify(animationDocument(animation.frames, animation.loop));
+  download(new Blob([document], { type: 'application/json' }), filename(new Date(), 'RGBAnimation', 'json'));
+});
+filePicker('animation-open', 'animation-file', async file => {
+  if (file.size > MAX_FILE) throw new Error('animationInvalid');
+  let value;
+  try { value = JSON.parse(await file.text()); } catch { throw new Error('animationInvalid'); }
+  animation = validateAnimation(value);
+  animationMessage = '';
+  renderAnimation();
+});
+bind('animation-upload', 'click', uploadAnimation);
+bind('animation-cancel', 'click', () => animationTransfer?.abort());
 bind('undo', 'click', () => changeHistory(-1));
 bind('redo', 'click', () => changeHistory(1));
 bind('clear', 'click', clearDrawing);
@@ -740,10 +1075,7 @@ colorArea.addEventListener('pointerdown', event => { colorArea.setPointerCapture
 colorArea.addEventListener('pointermove', event => { if (colorArea.hasPointerCapture(event.pointerId)) colorPointer(event); });
 
 async function initialize() {
-  let current;
-  try { current = address(location.host); } catch { current = ''; }
-  $('address').value = prefs.host || current || DEFAULT_HOST;
-  $('token').value = prefs.token || '';
+  if ('host' in prefs || 'token' in prefs) { delete prefs.host; delete prefs.token; preference({}); }
   updateBrush();
   updateOpacity();
   updateColor();
@@ -751,12 +1083,11 @@ async function initialize() {
   navigate();
   try {
     const restored = await store.read('calibration');
-    if (restored) calibration = { mapping: restored.mapping ? validateMapping(restored.mapping) : null, preview: restored.preview };
+    if (restored) calibration = { mapping: restored.mapping ? validateMapping(restored.mapping) : null, preview: restored.preview, viewAspect: restored.viewAspect };
     applyCalibration();
     if (await navigator.storage?.persisted?.()) storageMode = 'storageGranted';
     status();
   } catch (error) { failure(error); }
-  if (prefs.host && prefs.token) await connectDevice(prefs.host, prefs.token);
 }
 
 initialize().catch(failure);

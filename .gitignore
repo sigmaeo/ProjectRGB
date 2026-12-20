@@ -10,3 +10,4 @@
 *.rgbs
 /mapping*.json
 /managed_components/
+/_geheim/

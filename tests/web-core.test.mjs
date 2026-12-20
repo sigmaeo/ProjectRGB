@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { address, hexToHsv, hsvToHex, locatePoint, sampleFrame, validateMapping } from '../docs/core.mjs';
-
-test('local network addresses and device names are normalized', () => {
-  assert.equal(address(' 192.168.10.8:80 '), '192.168.10.8:80');
-  assert.equal(address('ProjectRGB-NanoC6.LOCAL'), 'projectrgb-nanoc6.local');
-  for (const host of ['https://192.168.10.8', '8.8.8.8', '192.168.10.256', 'evil.example', '10.0.0.1:0']) {
-    assert.throws(() => address(host), /addressError/);
-  }
-});
+import { hexToHsv, hsvToHex, locatePoint, sampleFrame, validateMapping } from '../docs/core.mjs';
+import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from '../docs/mapping.mjs';
+import { animationDocument, filename, packShow, validateAnimation } from '../docs/animation.mjs';
+import { BLE_SERVICE, NanoLink } from '../docs/ble.mjs';
 
 test('samples independent RGBW pixels and composites image alpha onto black', () => {
   const map = validateMapping({ version: 1, width: 9, height: 9, points: [[0, 0], [4, 4], null, [8, 8]] });
@@ -38,4 +33,107 @@ test('the color picker converts HSV and RGB consistently', () => {
     assert.equal(hsvToHex(...hexToHsv(hex)), hex);
   }
   assert.deepEqual(hexToHsv('#808080', 35), [35, 0, 128 / 255]);
+});
+
+test('crop clamps corner movements and turns normalized coordinates into a pixel rectangle', () => {
+  const crop = resizeCrop({ left: 0, top: 0, right: 1, bottom: 1 }, 'nw', .25, .1);
+  assert.deepEqual(cropPixels(resizeCrop(crop, 'se', .85, .8), 800, 600), { x: 200, y: 60, width: 480, height: 420 });
+  assert.deepEqual(combineCameraFrames([Uint8Array.of(10, 250), Uint8Array.of(14, 3)]), Uint8ClampedArray.of(12, 127));
+  assert.deepEqual(combineCameraFrames([Uint8Array.of(10), Uint8Array.of(200), Uint8Array.of(13)]), Uint8ClampedArray.of(13));
+});
+
+test('both Gray-code modes identify neighboring IDs and leave ambiguous reflections unmapped', () => {
+  const width = 64, height = 50;
+  const points = [[10, 12], [15, 12], [31, 31], [46, 22], [46, 34]];
+  const ids = [1, 2, 3, 4, 4];
+  const image = (colors = () => null) => {
+    const data = new Uint8ClampedArray(width * height * 4).fill(20);
+    points.forEach(([x, y], i) => {
+      const color = colors(ids[i]);
+      if (!color) return;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) data.set(color, ((y + dy) * width + x + dx) * 4);
+    });
+    return data;
+  };
+  const white = [220, 210, 230], red = [210, 40, 35], green = [55, 215, 30];
+  for (const colored of [false, true]) {
+    const decoder = new FastDecoder(image(), image(() => white), width, height, 4, 20);
+    for (let bit = 0; bit < 3; bit++) {
+      const on = id => ((id ^ (id >> 1)) >> bit) & 1;
+      const state = image(id => on(id) ? colored ? red : white : colored ? green : null);
+      decoder.bit(bit, state, colored ? image(id => on(id) ? green : red) : null);
+    }
+    assert.deepEqual(decoder.points(), [...points.slice(0, 3), null]);
+  }
+});
+
+test('animation export retains source images and encodes timings in RGS1 playback order', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo=';
+  const timings = [{ image, hold: 3000, fade: 500, pause: 125 }, { image, hold: 2000, fade: 250, pause: 0 }];
+  assert.deepEqual(validateAnimation(animationDocument(timings, true)).frames, timings);
+  const bytes = packShow([Uint8Array.of(1, 2, 3, 0), Uint8Array.of(4, 5, 6, 0)], 1, timings, true);
+  const view = new DataView(bytes.buffer);
+  assert.equal(new TextDecoder().decode(bytes.slice(0, 4)), 'RGS1');
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => view.getUint32(36 + i * 4, true)), [1, 0, 3000, 250, 2, 125, 500, 0, 1, 1, 2000, 500]);
+  assert.equal(view.getUint32(28, true), 1);
+  assert.equal(filename(new Date(2026, 11, 20, 1, 56, 0), 'RGBFrame', 'png'), '2026.12.20_01.56.00_RGBFrame.png');
+});
+
+test('BLE uploads fit the negotiated packet size and preserve the original byte stream', async () => {
+  const link = new NanoLink();
+  link.device = { gatt: { connected: true } };
+  link.info = { packet: 20, pixels: 25, max: 4096 };
+  const packets = [];
+  link.control = { writeValueWithResponse: async data => packets.push(data.slice()) };
+  const source = Uint8Array.from({ length: 70 }, (_, i) => i);
+  await link.upload(source);
+  assert(packets.every(packet => packet.length <= 20));
+  assert.deepEqual([...packets[0].slice(0, 5)], [5, 70, 0, 0, 0]);
+  assert.deepEqual(packets.slice(1).map(packet => packet[0]), [9, 9, 9]);
+  assert.deepEqual([...packets[0].slice(5), ...packets.slice(1).flatMap(packet => [...packet.slice(1)])], [...source]);
+  packets.length = 0;
+  const previous = new Uint8Array(100);
+  const changed = previous.slice();
+  changed.set([255, 0, 0, 0], 24);
+  await link.frame(changed, previous);
+  assert.deepEqual(packets.map(packet => [...packet]), [[13, 6, 0, 255, 0, 0, 0]]);
+});
+
+test('BLE discovery also accepts the advertised name and carries button changes to the app', async t => {
+  const chooser = [];
+  const status = new EventTarget();
+  const bytes = Uint8Array.of(2, 100, 0, 1, 20, 3, 0, 0, 16, 0, 1, 0, 0, 0, 82, 71, 66, 0);
+  status.properties = { notify: true };
+  status.startNotifications = async () => status;
+  status.readValue = async () => new DataView(bytes.buffer);
+  const device = new EventTarget();
+  device.gatt = {
+    connected: false,
+    async connect() { this.connected = true; return this; },
+    disconnect() { this.connected = false; device.dispatchEvent(new Event('gattserverdisconnected')); },
+    async getPrimaryService(uuid) {
+      assert.equal(uuid, BLE_SERVICE);
+      return { getCharacteristic: async id => ['2', '5'].includes(id[7]) ? status : { writeValueWithResponse: async () => {} } };
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(navigator, 'bluetooth');
+  Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: {
+    async requestDevice(options) { chooser.push(options); return device; },
+  } });
+  t.after(() => { if (original) Object.defineProperty(navigator, 'bluetooth', original); else delete navigator.bluetooth; });
+
+  let notified = false;
+  const link = new NanoLink(null, () => { notified = true; });
+  await link.open();
+  assert.deepEqual(chooser[0].filters[0], { services: [BLE_SERVICE] });
+  assert(chooser[0].filters.some(filter => filter.namePrefix === 'RGB-Nano'));
+  assert.equal(link.info.powered, true);
+  bytes[3] = 0;
+  status.value = new DataView(bytes.buffer);
+  status.dispatchEvent(new Event('characteristicvaluechanged'));
+  assert.equal(link.info.powered, false);
+  assert.equal(notified, true);
+  link.close();
+  await new NanoLink().open(true);
+  assert.deepEqual(chooser[1], { acceptAllDevices: true, optionalServices: [BLE_SERVICE] });
 });

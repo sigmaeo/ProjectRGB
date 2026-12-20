@@ -1,4 +1,0 @@
-dependencies:
-  espressif/mdns:
-    version: "1.15.1"
-    require: private

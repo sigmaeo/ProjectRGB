@@ -181,26 +181,6 @@ esp_err_t show_upload_begin(show_upload_t *upload, uint32_t length)
     return err;
 }
 
-esp_err_t show_save_picture(const uint8_t frame[FRAME_BYTES], show_t *show)
-{
-    show_header_t header = {
-        .magic = SHOW_MAGIC, .version = SHOW_VERSION, .pixels = PIXEL_COUNT,
-        .frames = 1, .hold_ms = 1000,
-    };
-    uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)&header, offsetof(show_header_t, crc));
-    header.crc = esp_rom_crc32_le(crc, frame, FRAME_BYTES);
-
-    show_upload_t upload;
-    esp_err_t err = show_upload_begin(&upload, sizeof(header) + FRAME_BYTES);
-    if (err == ESP_OK) {
-        err = show_upload_write(&upload, &header, sizeof(header));
-    }
-    if (err == ESP_OK) {
-        err = show_upload_write(&upload, frame, FRAME_BYTES);
-    }
-    return err == ESP_OK ? show_upload_commit(&upload, show) : err;
-}
-
 esp_err_t show_upload_write(show_upload_t *upload, const void *data, size_t length)
 {
     if (length > upload->length - upload->written) {

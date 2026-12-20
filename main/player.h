@@ -14,5 +14,7 @@ esp_err_t player_play(void);
 esp_err_t player_live(const uint8_t frame[FRAME_BYTES]);
 esp_err_t player_off(void);
 esp_err_t player_power(bool enabled);
+esp_err_t player_toggle_power(void);
 esp_err_t player_pixel(unsigned index, const uint8_t color[4], bool solo);
+esp_err_t player_patch(const uint8_t *entries, size_t count);
 player_status_t player_status(void);

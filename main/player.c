@@ -1,6 +1,8 @@
 #include "player.h"
 
 #include <string.h>
+#include "ble.h"
+#include "board.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -22,6 +24,7 @@ static show_t saved_show;
 static uint32_t revision;
 static bool playing;
 static bool powered = true;
+static bool restart_on_power;
 static uint8_t visible[FRAME_BYTES];
 static const uint8_t black[FRAME_BYTES];
 
@@ -234,7 +237,8 @@ esp_err_t player_init(const show_t *show)
 static void change_mode(bool autoplay)
 {
     ++revision;
-    playing = autoplay;
+    playing = powered && autoplay;
+    restart_on_power = !powered && autoplay;
     xTaskNotifyGive(task);
 }
 
@@ -271,17 +275,35 @@ esp_err_t player_off(void)
     return player_live(black);
 }
 
+static esp_err_t set_power(bool enabled)
+{
+    if (powered == enabled) return ESP_OK;
+    const bool autoplay = enabled ? restart_on_power : playing;
+    const esp_err_t err = strip_send(enabled && !autoplay ? visible : black);
+    if (err == ESP_OK) {
+        powered = enabled;
+        if (enabled && autoplay) memcpy(visible, black, FRAME_BYTES);
+        change_mode(autoplay);
+        if (enabled) board_power_on();
+    }
+    return err;
+}
+
 esp_err_t player_power(bool enabled)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    esp_err_t err = ESP_OK;
-    if (powered != enabled) {
-        err = strip_send(enabled ? visible : black);
-        if (err == ESP_OK) {
-            powered = enabled;
-        }
-    }
+    const esp_err_t err = set_power(enabled);
     xSemaphoreGive(lock);
+    if (err == ESP_OK) projectrgb_ble_publish_status();
+    return err;
+}
+
+esp_err_t player_toggle_power(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const esp_err_t err = set_power(!powered);
+    xSemaphoreGive(lock);
+    if (err == ESP_OK) projectrgb_ble_publish_status();
     return err;
 }
 
@@ -295,6 +317,25 @@ esp_err_t player_pixel(unsigned index, const uint8_t color[4], bool solo)
     change_mode(false);
     memcpy(frame, solo ? black : visible, FRAME_BYTES);
     memcpy(frame + 4 * index, color, 4);
+    const esp_err_t err = draw(frame);
+    xSemaphoreGive(lock);
+    return err;
+}
+
+esp_err_t player_patch(const uint8_t *entries, size_t count)
+{
+    uint8_t frame[FRAME_BYTES];
+    xSemaphoreTake(lock, portMAX_DELAY);
+    memcpy(frame, visible, FRAME_BYTES);
+    for (size_t i = 0; i < count; ++i, entries += 6) {
+        const unsigned index = entries[0] | (entries[1] << 8);
+        if (index >= PIXEL_COUNT) {
+            xSemaphoreGive(lock);
+            return ESP_ERR_INVALID_ARG;
+        }
+        memcpy(frame + 4 * index, entries + 2, 4);
+    }
+    change_mode(false);
     const esp_err_t err = draw(frame);
     xSemaphoreGive(lock);
     return err;

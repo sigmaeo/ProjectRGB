@@ -49,6 +49,5 @@ esp_err_t show_storage_init(show_t *show);
 esp_err_t show_upload_begin(show_upload_t *upload, uint32_t length);
 esp_err_t show_upload_write(show_upload_t *upload, const void *data, size_t length);
 esp_err_t show_upload_commit(const show_upload_t *upload, show_t *show);
-esp_err_t show_save_picture(const uint8_t frame[FRAME_BYTES], show_t *show);
 esp_err_t show_read_op(const show_t *show, uint32_t index, show_op_t *op);
 esp_err_t show_read_frame(const show_t *show, uint32_t index, uint8_t frame[FRAME_BYTES]);

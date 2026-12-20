@@ -48,6 +48,10 @@
             <span class="card-icon amber" aria-hidden="true">✎</span><span class="card-arrow" aria-hidden="true">↗</span>
             <strong data-t="drawTitle">Bild malen</strong><small data-t="drawHint">Mit dem Finger live gestalten</small>
           </button>
+          <button class="nav-card" type="button" data-route="animation">
+            <span class="card-icon mint" aria-hidden="true">▷</span><span class="card-arrow" aria-hidden="true">↗</span>
+            <strong data-t="animationTitle">Animation</strong><small id="home-animation" data-t="animationHint">Bilder als Animation zusammenstellen</small>
+          </button>
           <button class="nav-card" type="button" data-route="settings">
             <span class="card-icon slate" aria-hidden="true">⚙</span><span class="card-arrow" aria-hidden="true">↗</span>
             <strong data-t="settingsTitle">Einstellungen</strong><small data-t="settingsHint">NanoC6, Sprache und Speicher</small>
@@ -58,18 +62,13 @@
       <section id="settings-view" class="view" aria-labelledby="settings-title" hidden>
         <button class="back" type="button" data-route="home"><span aria-hidden="true">←</span> <span data-t="home">Startseite</span></button>
         <h1 id="settings-title" data-t="settingsTitle">Einstellungen</h1>
-        <form id="settings-form" class="panel fields">
+        <div class="panel fields">
           <h2 data-t="connectionTitle">NanoC6 verbinden</h2>
-          <label for="address" data-t="address">IPv4-Adresse oder .local-Name</label>
-          <div class="control-row">
-            <input id="address" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="192.168.1.50">
-            <button id="discover" class="button secondary" type="button" data-t="discover">Suchen</button>
-          </div>
-          <label for="token" data-t="token">WLAN-Token</label>
-          <input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" placeholder="••••••••••••••••">
-          <small data-t="tokenHint">Den Token zeigt das Python-Werkzeug beim Einrichten des WLANs an.</small>
-          <button class="button primary" type="submit" data-t="connect">Speichern &amp; verbinden</button>
-        </form>
+          <p data-t="bluetoothHint">Aktiviere Bluetooth und wähle den NanoC6 im Chrome-Gerätedialog.</p>
+          <p id="ble-unsupported" class="notice" data-t="bluetoothUnavailable" hidden></p>
+          <button id="ble-connect" class="button primary" type="button" data-t="connect">Per Bluetooth verbinden</button>
+          <button id="ble-scan-all" class="button secondary" type="button" data-t="scanAll">Alle Bluetooth-Geräte anzeigen</button>
+        </div>
         <div class="panel fields">
           <label for="language" data-t="language">Sprache</label>
           <select id="language"><option value="de">Deutsch</option><option value="en">English</option></select>
@@ -87,11 +86,26 @@
         <p id="camera-restriction" class="notice" data-t="cameraSecure" hidden></p>
         <div id="camera-stage" class="media-box camera-box">
           <span id="camera-placeholder" data-t="cameraPlaceholder">Kameravorschau</span>
-          <video id="camera" playsinline muted hidden></video><canvas id="camera-points" hidden></canvas>
+          <video id="camera" playsinline muted hidden></video>
+          <img id="camera-result" alt="" hidden>
+          <div id="camera-crop" class="camera-crop" hidden>
+            <canvas id="camera-points" hidden></canvas>
+            <div id="crop-box" class="crop-box">
+              <button type="button" class="crop-corner nw" data-corner="nw" data-label="cropNW"></button>
+              <button type="button" class="crop-corner ne" data-corner="ne" data-label="cropNE"></button>
+              <button type="button" class="crop-corner sw" data-corner="sw" data-label="cropSW"></button>
+              <button type="button" class="crop-corner se" data-corner="se" data-label="cropSE"></button>
+            </div>
+          </div>
         </div>
-        <div class="control-row wide-actions">
+        <div id="crop-actions" class="control-row crop-actions" hidden>
+          <small data-t="cropHint">Ziehe die Ecken auf den Bereich mit den LEDs.</small>
+          <button id="crop-reset" class="button secondary" type="button" data-t="cropReset">Vollbild</button>
+        </div>
+        <div class="control-row wide-actions measure-actions">
           <button id="camera-start" class="button secondary" type="button" data-t="cameraStart">Kamera starten</button>
           <button id="measure" class="button primary" type="button" data-t="measure" disabled>Vermessen</button>
+          <button id="fast-measure" class="button secondary" type="button" disabled>FastMapping</button>
           <button id="measure-cancel" class="button secondary" type="button" data-t="cancel" hidden>Abbrechen</button>
         </div>
         <p id="measure-status" class="measure-status" role="status" hidden></p>
@@ -99,9 +113,11 @@
         <details class="panel compact">
           <summary data-t="measureOptions">Messoptionen</summary>
           <label for="settle" data-t="settle">Wartezeit nach LED-Wechsel (ms)</label>
-          <input id="settle" type="number" min="60" max="1500" step="10" value="150" inputmode="numeric">
+          <input id="settle" type="number" min="20" max="1500" step="10" value="150" inputmode="numeric">
           <label for="threshold" data-t="threshold">Mindest-Helligkeitsdifferenz</label>
           <input id="threshold" type="number" min="5" max="200" value="20" inputmode="numeric">
+          <label for="camera-samples" data-t="cameraSamples">Videobilder je Zustand</label>
+          <select id="camera-samples"><option value="2">2</option><option value="3">3</option></select>
         </details>
         <div class="panel fields">
           <h2 data-t="mappingFiles">Mapping-Dateien</h2>
@@ -126,6 +142,7 @@
         <div class="control-row wide-actions">
           <button id="choose-picture" class="button secondary" type="button" data-t="choosePicture">Bild auswählen</button>
           <button id="upload-picture" class="button primary" type="button" data-t="upload" disabled>Auf NanoC6 laden</button>
+          <button id="load-to-animation" class="button secondary" type="button" data-t="addAnimation" disabled>Zur Animation hinzufügen</button>
         </div>
         <p id="load-status" class="muted" role="status" hidden></p>
       </section>
@@ -148,6 +165,7 @@
             <button class="chip" type="button" data-dialog="color-dialog"><span id="color-chip" class="color-chip"></span><span data-t="color">Farbe</span></button>
             <button class="chip" type="button" data-dialog="background-dialog"><span aria-hidden="true">◐</span><span data-t="background">Hintergrund</span></button>
           </div>
+          <button id="draw-to-animation" class="button secondary" type="button" data-t="addAnimation">Zur Animation hinzufügen</button>
         </div>
         <div class="drawing-wrap">
           <div id="draw-stage" class="draw-stage">
@@ -156,8 +174,35 @@
           </div>
         </div>
       </section>
+
+      <section id="animation-view" class="view" aria-labelledby="animation-title" hidden>
+        <button class="back" type="button" data-route="home"><span aria-hidden="true">←</span> <span data-t="home">Startseite</span></button>
+        <h1 id="animation-title" data-t="animationTitle">Animation</h1>
+        <div class="panel fields">
+          <label class="animation-loop"><input id="animation-loop" type="checkbox" checked> <span data-t="loopAnimation">Animation wiederholen</span></label>
+          <div class="control-row file-actions">
+            <button id="animation-open" class="button secondary" type="button" data-t="openAnimation">Laden</button>
+            <button id="animation-save" class="button secondary" type="button" data-t="save">Speichern</button>
+            <button id="animation-clear" class="button secondary" type="button" data-t="clearAnimation">Alles löschen</button>
+          </div>
+          <button id="animation-upload" class="button primary" type="button" data-t="uploadAnimation">Übertragen &amp; abspielen</button>
+          <button id="animation-cancel" class="button secondary" type="button" data-t="cancel" hidden>Abbrechen</button>
+          <p id="animation-status" class="muted" role="status" hidden></p>
+        </div>
+        <p id="animation-empty" class="notice" data-t="animationEmpty">Füge unter „Bild laden“ oder „Bild malen“ Frames hinzu.</p>
+        <ol id="animation-list" class="animation-list"></ol>
+      </section>
     </main>
   </div>
+
+  <dialog id="fast-dialog" class="sheet" aria-labelledby="fast-title">
+    <div class="sheet-heading"><h2 id="fast-title">FastMapping</h2><button class="close" type="button" data-close data-label="close" aria-label="Schließen">×</button></div>
+    <div class="fields">
+      <button id="fast-temporal" class="button primary" type="button" data-t="fastTemporal">Zeitcode · An/Aus</button>
+      <button id="fast-colors" class="button secondary" type="button" data-t="fastColors">Zeitcode · Rot/Grün</button>
+      <button id="fast-burst" class="button secondary" type="button" data-t="fastBurst">Rot/Grün · automatische Folge</button>
+    </div>
+  </dialog>
 
   <dialog id="brush-dialog" class="sheet" aria-labelledby="brush-title">
     <div class="sheet-heading"><h2 id="brush-title" data-t="brushSize">Pinselstärke</h2><button class="close" type="button" data-close data-label="close" aria-label="Schließen">×</button></div>
@@ -186,6 +231,7 @@
   <input id="mapping-file" type="file" accept=".json,application/json" hidden>
   <input id="background-file" type="file" accept="image/*" hidden>
   <input id="image-file" type="file" accept="image/*" hidden>
+  <input id="animation-file" type="file" accept=".json,application/json" hidden>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

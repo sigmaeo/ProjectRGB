@@ -1,29 +1,45 @@
 # ProjectRGB für M5NanoC6
 
-ESP-IDF-Firmware für 100 adressierbare WS2811-Lämpchen an **G1 / GPIO1**. Das PC-Werkzeug lädt Einzelbilder oder Animationen über USB oder WLAN, steuert einzelne LEDs live und ordnet Kamerapositionen den Farben aus Bilddateien zu.
+ESP-IDF-Firmware für 100 adressierbare WS2811-Lämpchen an **G1 / GPIO1**. Die Android-Webapp steuert den NanoC6 über Bluetooth Low Energy (BLE). Bilder und Animationen können im Flash des NanoC6 gespeichert werden.
 
 ## Webapp auf dem Android-Handy
 
-Die statische Webapp liegt in [`docs/`](docs/). Sie bietet Kamera-Mapping, Bild-Upload, Live-Malen und einen Ein/Aus-Schalter für die Ausgabe. Die Sprache ist in den Einstellungen zwischen Deutsch und Englisch umschaltbar.
+1. Veröffentliche [`docs/`](docs/) in GitHub Pages über **Settings → Pages → Deploy from a branch** und wähle den Branch und **`/docs`**. [GitHub-Pages-Dokumentation](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+2. Flash die aktuelle ESP-IDF-Firmware. Bei einem älteren lokalen `sdkconfig` aktiviere im `menuconfig` Bluetooth mit NimBLE. Eine frische Konfiguration übernimmt die Werte aus `sdkconfig.defaults`. Der NanoC6 erscheint als **RGB-NanoC6** oder mit dem Kurznamen **RGB-Nano**.
+3. Öffne die HTTPS-Adresse in **Google Chrome auf Android**. Halte die Taste am NanoC6 **zwei Sekunden** gedrückt, bis die RGB-LED blau blinkt. Wähle das Gerät in der Webapp unter **Einstellungen → Per Bluetooth verbinden** und bestätige gegebenenfalls die Android-Kopplung. [Chrome zu Web Bluetooth](https://developer.chrome.com/docs/capabilities/bluetooth)
 
-1. Übertrage das Projekt in dein GitHub-Repository. Wähle dort unter **Settings → Pages → Build and deployment** die Option **Deploy from a branch**, deinen Branch und den Ordner **`/docs`**. Öffne anschließend die HTTPS-Adresse aus den Pages-Einstellungen auf Android. [GitHub-Pages-Dokumentation](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
-2. Flash die aktuelle Firmware auf den NanoC6. Bei einem vorhandenen `sdkconfig` aktiviere unter **Component config → HTTP Server → WebSocket server support** `CONFIG_HTTPD_WS_SUPPORT`. Der erste Build lädt Espressifs mDNS-Komponente aus der Component Registry.
-3. Falls das Geräte-WLAN noch eingerichtet werden muss, nutze `uv run python -m projectrgb wifi --usb COM11 --ssid "Mein WLAN"`. Starte den NanoC6 neu und nimm den ausgegebenen WLAN-Token für die Webapp. Bei bestehender WLAN-Einrichtung kannst du den bisherigen Token verwenden. `uv run python -m projectrgb info --usb COM11` zeigt die Geräte-IP.
-4. Öffne die App in **Chrome ab Version 147 auf Android**. Handy und NanoC6 müssen sich im selben erreichbaren WLAN befinden. Trage unter **Einstellungen** die IP und den Token ein oder verwende **Suchen** und anschließend **Speichern & verbinden**. Erlaube Chrome den Zugriff aufs lokale Netzwerk, wenn die Abfrage erscheint. Die Suche prüft `projectrgb-nanoc6.local` sowie die eingegebene und gespeicherte Adresse. Wenn das WLAN die mDNS-Namensauflösung unterbindet, verwende die Geräte-IP. [Chromes Regeln für lokale WebSockets](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access)
+### Taste und Status-LED
 
-### Vermessen, laden und malen
+- **Kurz drücken** schaltet die Kette ein oder aus. Beim Ausschalten stoppt eine laufende Show. Beim erneuten Einschalten beginnt sie beim ersten Frame. Ein stehendes oder live gemaltes Bild erscheint wieder. Der Schalter in der Webapp nutzt dasselbe Verhalten.
+- **Zwei Sekunden halten** öffnet oder verlängert das BLE-Suchfenster auf zwei Minuten. Direkt nach dem Start der Firmware läuft ebenfalls ein Suchfenster. Eine bestehende Verbindung bleibt beim Ablauf des Suchfensters aktiv. GPIO9 dient beim Einstecken mit gedrückter Taste auch als Download-Taste. [NanoC6-Dokumentation](https://docs.m5stack.com/en/core/NanoC6)
+- **Blau blinkend** zeigt das Suchfenster an. **Blau dauerhaft** steht für eine BLE-Verbindung. **Grün** erscheint nach dem ersten erfolgreich angenommenen, verschlüsselten Webapp-Befehl. **Weiß** bestätigt das Einschalten der Kette für eine Sekunde. **Rot** meldet einen BLE-Fehler, etwa eine fehlgeschlagene Verschlüsselung oder einen abgelehnten Befehl.
 
-- **LED-Mapping.** Kamera starten, die ganze Kette im Bild halten und **Vermessen** antippen. Die App schaltet die LEDs einzeln an und erkennt sie anhand der Differenz zur Dunkelaufnahme. Sie speichert `mapping.json` und die nummerierte Vorschau `led-punkte.png` im Browser und bietet beide Dateien zusätzlich zum Download an. Ein bestehendes Mapping und seine Vorschau aus dem Python-Werkzeug kannst du getrennt importieren. Importiere zuerst das Mapping, dann das Hintergrundbild.
-- **Bild laden.** Wähle ein PNG oder anderes vom Browser lesbares Bild. Die App tastet die Farben anhand des Mappings ab und speichert das Ergebnis als Einzelbild im Flash des NanoC6. Der NanoC6 zeigt es direkt an und lädt es beim nächsten Start wieder. Bei unvollständigem Mapping bleiben fehlende LEDs dunkel.
-- **Bild malen.** Pinselstärke, Farbtabelle und Hintergrundsichtbarkeit öffnen sich von unten. Der Farbpicker merkt sich bis zu acht tatsächlich verwendete Farben. Rückgängig, Wiederholen, Löschen und Speichern bleiben in der Werkzeugleiste. Die App überträgt beim Malen jeweils das aktuelle Ergebnis per WebSocket in den RAM des NanoC6. Speichern lädt eine normale PNG mit schwarzem Hintergrund herunter. Die Zeichenhilfe wird dabei ausgeblendet. Die PNG lässt sich später mit jedem passenden Mapping wieder laden.
-- **Ein/Aus.** Der grüne Schalter aktiviert die Ausgabe. Beim Ausschalten werden die LEDs dunkel. Beim Einschalten wird der aktuelle Frame wieder sichtbar. **Löschen** im Malmodus schwärzt zusätzlich das Bild.
-- **Dauerspeicher.** Unter **Einstellungen** kann die App persistenten Browser-Speicher anfragen. Der Browser entscheidet über die Freigabe. Downloads bleiben als Kopien verfügbar. Browser-Speicher gilt pro Website. Verwende Export und Import, wenn du zwischen der GitHub-Pages-Adresse und der Geräteadresse wechselst. [MDN zu persistentem Speicher](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist)
+### Wenn Chrome den NanoC6 nicht findet
 
-### Direkt vom NanoC6 öffnen
+1. Öffne den Gerätedialog in der HTTPS-Webapp, während die RGB-LED blau blinkt. Wähle **RGB-NanoC6** oder **RGB-Nano**. In der aktualisierten App gibt es zusätzlich **Alle Bluetooth-Geräte anzeigen**.
+2. Prüfe auf dem Samsung unter **Einstellungen → Apps → Chrome → Berechtigungen** die Freigabe **Geräte in der Nähe**. [Samsung zu App-Berechtigungen](https://www.samsung.com/ca/support/mobile-devices/manage-apps-on-your-samsung-galaxy/)
+3. Wenn der NanoC6 im Chrome-Dialog fehlt, starte während des blauen Blinkens **Scan** in **nRF Connect for Mobile**. Ein Fund dort bestätigt den Funkempfang unabhängig von Chrome. Schließe eine eventuelle Testverbindung in nRF Connect wieder, bevor du Chrome verbindest. [nRF Connect for Mobile](https://www.nordicsemi.com/Products/Development-tools/nRF-Connect-for-mobile)
 
-Mit aktivem WLAN liefert der NanoC6 dieselbe App unter seiner HTTP-Adresse aus. Dort funktionieren Verbindung, Ein/Aus, Mapping-Import, Bild-Upload und Malmodus. Die Kamera im Handy braucht einen sicheren Ursprung. Verwende für die Vermessung deshalb die HTTPS-Seite auf GitHub Pages. Für Kamera-Mapping auf der Geräteadresse wäre zusätzlich HTTPS mit einem vom Handy vertrauten Zertifikat nötig. [MDN zu Kamerazugriff](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+### Kamera und Ausschnitt
 
-Der HTTP-Server stellt die App auf Port 80 bereit. `/api/device` dient der Erkennung. Über `/ws` authentifiziert sich der Client mit `AUTH <token>` und kann `INFO`, `OFF`, `PLAY`, `POWER 0|1` sowie `PIXEL <index> <RRGGBBWW> <solo 0|1>` senden. Eine Binärnachricht enthält das Typbyte `1` für Live-Ausgabe oder `2` für ein dauerhaftes Einzelbild, gefolgt von genau vier RGBW-Bytes je LED. Der Token wird für den lokalen WebSocket im Klartext übertragen. Verwende ein vertrauenswürdiges WLAN. Die bisherige TCP-Schnittstelle für das Python-Werkzeug bleibt auf Port 7777 verfügbar.
+Starte die Kamera und ziehe die vier Ecken um den Teil des Bilds, in dem die LEDs erkannt werden sollen. Auswertung, gespeicherte Koordinaten und `led-punkte.png` beziehen sich auf diesen Ausschnitt. Bei abgeschlossenem Mapping stoppt die Kamera und die Ausschnittsvorschau erscheint möglichst groß im bestehenden Bildbereich. Beim erneuten Start erscheint der Rahmen wieder. `mapping.json` und `led-punkte.png` bleiben im Browser gespeichert und können heruntergeladen werden.
+
+| Modus | Ablauf für 100 LEDs |
+| --- | --- |
+| **Vermessen** | Jede LED wird einzeln mit einer Dunkelaufnahme verglichen. |
+| **FastMapping · An/Aus** | Sieben Gray-Code-Muster plus dunkel und weiß, insgesamt neun Zustände. |
+| **FastMapping · Rot/Grün** | Sieben Rot/Grün-Muster jeweils mit invertierten Farben plus dunkel und weiß, insgesamt 16 Zustände. |
+| **FastMapping · Rot/Grün automatisch** | Der NanoC6 taktet dieselben 16 Zustände nach einem Startbefehl. BLE-Meldungen markieren die Zustandswechsel für die Kamera. |
+
+Die Messoptionen bieten **2 Videobilder** pro Zustand mit Mittelwert und **3 Videobilder** mit Median. Die App fordert bis zu 60 fps an und zeigt nach der Messung die Anzahl gefundener LEDs und die verstrichene Zeit. Beim automatisch getakteten Modus wird die sichtbare Bildrate für die Zustandsdauer gemessen. Wechselnde Belichtung, Überlappungen oder Reflexionen können die Erkennung erschweren. Der sequenzielle Modus eignet sich als Vergleich. Beim Abspielen bleiben fehlende LEDs dunkel. [MDN zum Video-Callback](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback)
+
+### Bilder und Animationen
+
+- **Bild laden** ordnet die Bildfarben anhand des aktiven Mappings den LEDs zu. **Auf NanoC6 laden** speichert ein Einzelbild im Flash. **Zur Animation hinzufügen** übernimmt das Bild als weiteren Frame.
+- **Bild malen** aktualisiert die LEDs über BLE. Die App verschickt jeweils den neuesten sichtbaren Stand. Speichern erzeugt eine PNG ohne die Zeichenhilfe und mit lokalem Zeitstempel im Namen, zum Beispiel `2026.12.20_01.56.00_RGBFrame.png`. **Zur Animation hinzufügen** übernimmt das gemalte Bild.
+- **Animation** zeigt die Frames in der Abspielreihenfolge. Pro Frame gibt es Anzeigezeit (3 s), ausgehenden Übergang (0 s) und Pause danach (0 s). Am Griff lassen sich Frames verschieben. Wischen nach links oder **×** löscht einen Frame. **Animation wiederholen** ist beim ersten Öffnen aktiv. Bei einer Dunkelpause liegt die volle Pause zwischen Aus- und Einblenden. Bei einer Wiederholung gilt die Übergangszeit des letzten Frames auch am Schleifenübergang und beim Einblenden des ersten Frames nach dem Start.
+- **Speichern** im Animationseditor lädt ein versioniertes `RGBAnimation.json` mit PNGs und Zeiteinstellungen herunter. **Laden** öffnet die Datei wieder zur Bearbeitung. Beim Übertragen werden die Bilder anhand des aktuellen Mappings neu abgetastet und als RGS1 im Flash gespeichert. Die Show läuft eigenständig auf dem NanoC6 und startet auch nach einem Neustart.
+- **Ein/Aus** schaltet die LED-Ausgabe. **Dauerspeicher** lässt sich in den Einstellungen beim Browser anfordern. Downloads sind zusätzliche Kopien. [MDN zu persistentem Speicher](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/persist)
 
 ## In Betrieb nehmen
 
@@ -46,7 +62,7 @@ uv run python -m projectrgb pixel --usb COM11 0 400000 --solo
 uv run python -m projectrgb compile examples/alle-frames.toml -o demo.rgbs --usb COM11
 ```
 
-`compile` erzeugt eine `.rgbs`-Datei auf dem PC. Mit `--usb` oder `--host` überträgt und startet es die Show im selben Aufruf. Eine bereits fertige Datei überträgst du mit `upload`. Die Firmware startet die zuletzt vollständig gespeicherte Show auch beim Einschalten. Bei einem abgebrochenen oder ungültigen Upload bleibt die vorige Show gespeichert. In einen Flash-Slot passen 1.306.624 Bytes, bei 100 LEDs bis zu 3266 Frames ohne Skript.
+`compile` erzeugt eine `.rgbs`-Datei auf dem PC. Mit `--usb` überträgt und startet es die Show im selben Aufruf. Eine bereits fertige Datei überträgst du mit `upload`. Die Firmware startet die zuletzt vollständig gespeicherte Show auch beim Einschalten. Bei einem abgebrochenen oder ungültigen Upload bleibt die vorige Show gespeichert. In einen Flash-Slot passen 1.306.624 Bytes, bei 100 LEDs bis zu 3266 Frames ohne Skript.
 
 ```powershell
 uv run python -m projectrgb upload --usb COM11 demo.rgbs
@@ -97,7 +113,9 @@ Mit `[[script]]` gibst du die Reihenfolge vor. Ein Schritt verwendet `show`, `pa
 uv run python -m projectrgb compile examples/ablauf.toml -o ablauf.rgbs --usb COM11
 ```
 
-## Webcam und Bildzuordnung
+## Bisheriges Python-Werkzeug über USB
+
+Dieses Werkzeug bleibt für den bisherigen USB-Ablauf verfügbar. Die neuen Kamera- und Animationsfunktionen liegen in der Webapp.
 
 Die Webcam so ausrichten, dass der gesamte Baum mit allen sichtbaren LEDs im Bild liegt. Kamera und Kette während der Messung fixieren und das Umgebungslicht konstant halten. Das Werkzeug schaltet jede LED einzeln, bildet die Differenz zur Dunkelaufnahme und speichert ihren Schwerpunkt als 2D-Punkt. Eine Vorschau kann die erkannten LED-Nummern auf dem Kamerabild anzeigen.
 
@@ -112,21 +130,6 @@ Das Motiv wird auf das Kamerabild skaliert und an jeder LED-Position bilinear ab
 
 Bei fehlenden oder mehrdeutigen Positionen speichert `calibrate` die erkannten Punkte und meldet die übrigen. `from-images --allow-missing` lässt diese LEDs dunkel. Bei wechselnder Kamerabelichtung kann eine feste Belichtung im Kameratreiber helfen. `--settle-ms`, `--samples`, `--min-signal` und `--color` lassen sich an die Aufnahmebedingungen anpassen. Die Koordinaten bleiben in `mapping.json` auf dem PC. Die `.rgbs`-Datei enthält Farbwerte in Kettenreihenfolge und die Anzeigesteuerung.
 
-## WLAN
-
-WLAN wird per USB eingerichtet. Das Passwort wird abgefragt, der zufällig erzeugte Geräte-Token wird ausgegeben. Starte den NanoC6 nach dem Einrichten neu. Er bezieht seine IP per DHCP. `info` zeigt die Adresse an, sobald die Verbindung steht.
-
-```powershell
-uv run python -m projectrgb wifi --usb COM11 --ssid "Mein WLAN"
-# Nach dem Neustart
-uv run python -m projectrgb info --usb COM11
-$env:PROJECTRGB_TOKEN = 'HIER_DEN_AUSGEGEBENEN_TOKEN_EINTRAGEN'
-uv run python -m projectrgb upload --host 192.168.1.50 animation.rgbs
-uv run python -m projectrgb pixel --host 192.168.1.50 42 204080 --solo
-```
-
-Der Dienst verwendet TCP-Port 7777 im lokalen Netz. Der Token schützt den Zugriff auf die Steuerbefehle und wird im Klartext über TCP gesendet. Nutze den Dienst in einem vertrauenswürdigen LAN. `wifi-off --usb COM11` deaktiviert WLAN nach dem nächsten Neustart. USB ist beim ersten Start sofort nutzbar.
-
 ## Schnittstelle für eigene PC-Programme
 
 ```python
@@ -138,6 +141,6 @@ with connect(usb="COM11") as device:
     # Nach der Rückkehr ist der LED-Frame gesendet und das Latch-Intervall vorbei.
 ```
 
-USB verwendet das native CDC-Gerät. WLAN verwendet denselben Zeilen- und Binärdialog über TCP mit `AUTH <token>` als erstem Befehl. Auf `INFO`, `PLAY`, `OFF` und `PIXEL <index> <RRGGBBWW> <solo 0/1>` folgt `OK` bzw. `ERR`. Auf `LIVE <bytes>` und `UPLOAD <bytes>` sendet das Gerät `READY <n>`. Der Client sendet genau `n` rohe Bytes und wartet erneut auf `READY`, `OK` oder `ERR`. `LIVE` erwartet 4 Bytes pro LED in RGBW-Reihenfolge. [ESP-IDF USB Serial/JTAG](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c6/api-guides/usb-serial-jtag-console.html)
+USB verwendet das native CDC-Gerät mit einem Zeilen- und Binärdialog. Auf `INFO`, `PLAY`, `OFF` und `PIXEL <index> <RRGGBBWW> <solo 0/1>` folgt `OK` bzw. `ERR`. Auf `LIVE <bytes>` und `UPLOAD <bytes>` sendet das Gerät `READY <n>`. Der Client sendet genau `n` rohe Bytes und wartet erneut auf `READY`, `OK` oder `ERR`. `LIVE` erwartet 4 Bytes pro LED in RGBW-Reihenfolge. [ESP-IDF USB Serial/JTAG](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c6/api-guides/usb-serial-jtag-console.html)
 
 RGS1 besteht aus einem Header (`<4sHH7I`), optionalen Skriptanweisungen (`<4I` pro Schritt) und vollständigen RGBW-Frames. Headerfelder sind Magic `RGS1`, Version 1, LED-Anzahl, Frame-Anzahl, Zahl der Anweisungen, `hold_ms`, `fade_ms`, `pause_ms`, `loop` (0/1) und die CRC32. Die CRC berechnet sich über die 32 Headerbytes vor der CRC und sämtliche Nutzdaten. Binärformat und Opcodes sind in [main/show.h](main/show.h), [main/show.c](main/show.c) und [projectrgb/show.py](projectrgb/show.py) definiert.
