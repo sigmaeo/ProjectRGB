@@ -3,10 +3,16 @@ const INFO = 'b2e40002-f390-4c8d-b8ab-21f8815a891a';
 const CONTROL = 'b2e40003-f390-4c8d-b8ab-21f8815a891a';
 const PHASE = 'b2e40004-f390-4c8d-b8ab-21f8815a891a';
 const STATUS = 'b2e40005-f390-4c8d-b8ab-21f8815a891a';
+const CONFIRM_FLASH_MS = 240;
+
+function soloPixel(index, red, green, blue) {
+  return Uint8Array.of(3, index & 255, index >> 8, red, green, blue, 0, 1);
+}
 
 export class NanoLink {
   #queue = Promise.resolve();
   #listeners;
+  #indicatorPower;
 
   constructor(onClose, onInfo) { this.onClose = onClose; this.onInfo = onInfo; }
   get online() { return !!this.info && this.device?.gatt.connected; }
@@ -57,6 +63,7 @@ export class NanoLink {
     try {
       this.device.addEventListener('gattserverdisconnected', () => {
         this.info = null;
+        this.#indicatorPower = undefined;
         listeners.abort();
         this.onClose?.();
       }, { signal: listeners.signal });
@@ -102,6 +109,7 @@ export class NanoLink {
     this.#listeners?.abort();
     const connected = this.online;
     this.info = null;
+    this.#indicatorPower = undefined;
     this.device?.gatt.disconnect();
     if (connected) this.onClose?.();
   }
@@ -124,22 +132,50 @@ export class NanoLink {
   #command(...bytes) { return this.#serialize(() => this.#write(Uint8Array.from(bytes))); }
 
   off() { return this.#command(1); }
-  power(enabled) {
-    return this.#serialize(async () => {
-      await this.#write(Uint8Array.of(2, Number(enabled)));
-      if (this.info) this.info.powered = enabled;
-    });
+  async #writePower(enabled) {
+    await this.#write(Uint8Array.of(2, Number(enabled)));
+    if (this.info) this.info.powered = enabled;
   }
-  pixel(index) { return this.#command(3, index & 255, index >> 8, 192, 192, 192, 0, 1); }
+  power(enabled) { return this.#serialize(() => this.#writePower(enabled)); }
+  pixel(index) { return this.#serialize(() => this.#write(soloPixel(index, 192, 192, 192))); }
   play() { return this.#command(7); }
   pattern(mode, bit, inverse = false) { return this.#command(8, mode, bit, Number(inverse)); }
-  beginMeasurement() {
+  async #startMeasurement() {
+    await this.#write(Uint8Array.of(10));
+    if (this.info) this.info.powered = true;
+  }
+  beginMeasurement() { return this.#serialize(() => this.#startMeasurement()); }
+  endMeasurement() { return this.#command(11); }
+
+  indicatePixel(index) {
     return this.#serialize(async () => {
-      await this.#write(Uint8Array.of(10));
-      if (this.info) this.info.powered = true;
+      if (this.#indicatorPower === undefined) {
+        this.#indicatorPower = this.info.powered;
+        // The firmware clears measurement output if the BLE connection drops.
+        await this.#startMeasurement();
+      }
+      await this.#write(soloPixel(index, 192, 0, 0));
     });
   }
-  endMeasurement() { return this.#command(11); }
+
+  finishIndicator(index) {
+    return this.#serialize(async () => {
+      const powered = this.#indicatorPower;
+      if (powered === undefined) return;
+      try {
+        if (index !== undefined) {
+          await this.#write(soloPixel(index, 0, 192, 0));
+          await new Promise(resolve => setTimeout(resolve, CONFIRM_FLASH_MS));
+        }
+      } finally {
+        this.#indicatorPower = undefined;
+        if (this.online) {
+          try { await this.#write(Uint8Array.of(11)); }
+          finally { if (!powered && this.online) await this.#writePower(false); }
+        }
+      }
+    });
+  }
 
   scene(effect, brightness, controls, order) {
     const positions = new Uint8Array(order.length * 2);

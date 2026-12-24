@@ -97,6 +97,15 @@ const correction = createMappingEditor({
   getCalibration: () => calibration,
   decode, toPng: imageBlob, t, failure,
   change: () => { refreshCameraResult(); status(); },
+  startFeedback: pixels => {
+    const link = device;
+    if (!link?.online || link.info.pixels !== pixels) return;
+    scenes.release();
+    return {
+      select: index => link.indicatePixel(index).catch(failure).finally(status),
+      end: index => { if (link.online) link.finishIndicator(index).catch(failure).finally(status); },
+    };
+  },
   save: async (next, index) => {
     await saveCalibration(next);
     const message = $('measure-status');

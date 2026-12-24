@@ -27,7 +27,7 @@ export function markPoint(context, [x, y], index, width, tone = 'measured') {
   context.fillText(index, x + dot + 2, Math.max(7, y - dot - 2));
 }
 
-export function createMappingEditor({ getCalibration, decode, toPng, save, change, t, failure }) {
+export function createMappingEditor({ getCalibration, decode, toPng, save, startFeedback, change, t, failure }) {
   const $ = id => document.getElementById(id);
   const stage = $('camera-stage'), region = $('correction-image'), box = $('correction-box');
   const canvas = $('correction-canvas'), context = canvas.getContext('2d');
@@ -96,8 +96,9 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, chang
     else Object.assign(box.style, cropStyle(state.crop));
   }
 
-  function close(restoreFocus = false) {
+  function close(restoreFocus = false, confirmedIndex) {
     if (!state) return;
+    state.feedback?.end(confirmedIndex);
     state.image?.close();
     state = grab = undefined;
     change();
@@ -136,9 +137,10 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, chang
       layout();
       return;
     }
-    if (!positionChanged(session)) { close(true); return; }
+    if (!positionChanged(session)) { close(true, session.index); return; }
     session.saving = true;
     change();
+    let confirmed = false;
     try {
       const points = [...mapping.points];
       points[session.index] = session.position;
@@ -156,11 +158,20 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, chang
       const preview = await toPng(output);
       if (state !== session || getCalibration() !== original) return;
       await save({ ...original, mapping: corrected, estimated, preview }, session.index);
+      confirmed = true;
     } catch (error) {
       if (state === session) failure(error);
     } finally {
-      if (state === session) close(true);
+      if (state === session) close(true, confirmed ? session.index : undefined);
     }
+  }
+
+  function select(index) {
+    state.index = index;
+    const { points } = state.calibration.mapping;
+    state.position = points[index];
+    state.feedback ??= startFeedback(points.length);
+    state.feedback?.select(index);
   }
 
   bindCropHandles(region, box, {
@@ -195,8 +206,7 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, chang
         index = led;
       });
       if (index === undefined) return;
-      state.index = index;
-      state.position = mapping.points[index];
+      select(index);
     }
     grab = { pointer: event.pointerId, x: event.clientX, y: event.clientY, position: state.position, onSelection, moved: false };
     canvas.setPointerCapture(event.pointerId);
@@ -232,8 +242,7 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, chang
       if (Math.hypot(px - x, py - y) <= 5) overlapping.push(index);
     });
     if (overlapping.length < 2) return;
-    state.index = overlapping[(overlapping.indexOf(state.index) + 1) % overlapping.length];
-    state.position = mapping.points[state.index];
+    select(overlapping[(overlapping.indexOf(state.index) + 1) % overlapping.length]);
     change();
     draw();
   });

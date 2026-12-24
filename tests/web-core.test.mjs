@@ -143,6 +143,24 @@ test('BLE uploads fit the negotiated packet size and preserve the original byte 
   assert.deepEqual([...packets.at(-1)], [15, 2, 75, 42, 48, 36]);
 });
 
+test('BLE correction isolates one red LED and queues green, blackout and power restoration before the next selection', async () => {
+  const link = new NanoLink();
+  link.device = { gatt: { connected: true } };
+  link.info = { powered: false };
+  const packets = [];
+  link.control = { writeValueWithResponse: async data => packets.push([...data]) };
+  const select = link.indicatePixel(257);
+  const confirm = link.finishIndicator(257);
+  const selectAgain = link.indicatePixel(3);
+  const cancel = link.finishIndicator();
+  await Promise.all([select, confirm, selectAgain, cancel]);
+  assert.deepEqual(packets, [
+    [10], [3, 1, 1, 192, 0, 0, 0, 1], [3, 1, 1, 0, 192, 0, 0, 1], [11], [2, 0],
+    [10], [3, 3, 0, 192, 0, 0, 0, 1], [11], [2, 0],
+  ]);
+  assert.equal(link.info.powered, false);
+});
+
 test('BLE discovery also accepts the advertised name and carries button changes to the app', async t => {
   const chooser = [];
   const status = new EventTarget();
