@@ -9,9 +9,95 @@ export function resizeCrop(crop, corner, x, y) {
   return next;
 }
 
+export function cropStyle(crop) {
+  return { left: `${crop.left * 100}%`, top: `${crop.top * 100}%`,
+    width: `${(crop.right - crop.left) * 100}%`, height: `${(crop.bottom - crop.top) * 100}%` };
+}
+
+export function bindCropHandles(region, box, { getCrop, update, enabled, movable = false }) {
+  let grab;
+  const normalize = event => {
+    const rect = region.getBoundingClientRect();
+    return [(event.clientX - rect.x) / rect.width, (event.clientY - rect.y) / rect.height];
+  };
+  const cornerPoint = (crop, corner) => [crop[corner.includes('w') ? 'left' : 'right'],
+    crop[corner.includes('n') ? 'top' : 'bottom']];
+
+  box.addEventListener('pointerdown', event => {
+    const corner = event.target.closest('[data-corner]')?.dataset.corner;
+    if (!enabled() || event.button !== 0 || grab || (!corner && !movable)) return;
+    const crop = getCrop();
+    const [x, y] = normalize(event);
+    grab = { pointer: event.pointerId, corner, crop, x, y };
+    box.setPointerCapture(event.pointerId);
+  });
+  box.addEventListener('pointermove', event => {
+    if (!enabled() || grab?.pointer !== event.pointerId) return;
+    const [x, y] = normalize(event);
+    const dx = x - grab.x, dy = y - grab.y;
+    const { crop, corner } = grab;
+    if (corner) {
+      const [left, top] = cornerPoint(crop, corner);
+      update(resizeCrop(crop, corner, left + dx, top + dy));
+    } else {
+      const shiftX = limit(dx, -crop.left, 1 - crop.right);
+      const shiftY = limit(dy, -crop.top, 1 - crop.bottom);
+      update({ left: crop.left + shiftX, top: crop.top + shiftY, right: crop.right + shiftX, bottom: crop.bottom + shiftY });
+    }
+  });
+  box.addEventListener('lostpointercapture', event => { if (grab?.pointer === event.pointerId) grab = undefined; });
+  box.addEventListener('keydown', event => {
+    const corner = event.target.closest('[data-corner]')?.dataset.corner;
+    const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const direction = directions[event.key];
+    if (!enabled() || !corner || !direction) return;
+    event.preventDefault();
+    const crop = getCrop();
+    const [x, y] = cornerPoint(crop, corner);
+    update(resizeCrop(crop, corner, x + direction[0] * .02, y + direction[1] * .02));
+  });
+}
+
 export function cropPixels(crop, width, height) {
   const x = Math.round(crop.left * width), y = Math.round(crop.top * height);
   return { x, y, width: Math.round(crop.right * width) - x, height: Math.round(crop.bottom * height) - y };
+}
+
+export function fillMissingPoints(points, width, height) {
+  const measured = [];
+  points.forEach((point, index) => { if (point) measured.push(index); });
+  if (measured.length < 2) return points;
+
+  const filled = [...points];
+  for (let i = 1; i < measured.length; i++) {
+    const first = measured[i - 1], last = measured[i];
+    const [x, y] = points[first];
+    const [endX, endY] = points[last];
+    for (let index = first + 1; index < last; index++) {
+      const position = (index - first) / (last - first);
+      filled[index] = [x + (endX - x) * position, y + (endY - y) * position];
+    }
+  }
+
+  function extendEnd(anchor, neighbor, direction, missing) {
+    if (!missing) return;
+    const [x, y] = points[anchor];
+    const [innerX, innerY] = points[neighbor];
+    const dx = x - innerX, dy = y - innerY;
+    const maxX = width - 1, maxY = height - 1;
+    // Shorten the step uniformly when the extrapolated line reaches the crop edge.
+    const roomX = dx === 0 ? Infinity : ((dx > 0 ? maxX : 0) - x) / dx;
+    const roomY = dy === 0 ? Infinity : ((dy > 0 ? maxY : 0) - y) / dy;
+    const step = Math.min(missing, roomX, roomY) / missing;
+    for (let i = 1; i <= missing; i++) {
+      filled[anchor + direction * i] = [limit(x + dx * (step * i), 0, maxX), limit(y + dy * (step * i), 0, maxY)];
+    }
+  }
+
+  extendEnd(measured[0], measured[1], -1, measured[0]);
+  const last = measured.at(-1);
+  extendEnd(last, measured.at(-2), 1, points.length - 1 - last);
+  return filled;
 }
 
 export function combineCameraFrames(frames) {

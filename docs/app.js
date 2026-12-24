@@ -1,6 +1,7 @@
 import { LocalStore, validateMapping, sampleFrame, locatePoint, hsvToHex, hexToHsv } from './core.mjs';
 import { NanoLink } from './ble.mjs';
-import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from './mapping.mjs';
+import { FastDecoder, bindCropHandles, combineCameraFrames, cropPixels, cropStyle, fillMissingPoints } from './mapping.mjs';
+import { createMappingEditor, markPoint } from './mapping-editor.mjs';
 import { MAX_FRAMES, MAX_FILE, MAX_MS, animationDocument, validateAnimation, packShow, filename } from './animation.mjs';
 import { strings } from './strings.mjs';
 import { createScenePanel } from './scenes.mjs';
@@ -92,6 +93,19 @@ const scenes = createScenePanel({
   t, failure,
 });
 
+const correction = createMappingEditor({
+  getCalibration: () => calibration,
+  decode, toPng: imageBlob, t, failure,
+  change: () => { refreshCameraResult(); status(); },
+  save: async (next, index) => {
+    await saveCalibration(next);
+    const message = $('measure-status');
+    const estimated = next.estimated.length;
+    message.textContent = t('correctionSaved', { index }) + (estimated ? ` · ${t('mappingEstimated', { estimated })}` : '');
+    message.hidden = false;
+  },
+});
+
 function mappingStats() {
   const points = calibration.mapping?.points;
   return points ? { found: points.filter(Boolean).length, total: points.length } : null;
@@ -120,13 +134,15 @@ function status() {
   $('preview-export').disabled = !calibration.preview;
   const canMap = !!navigator.mediaDevices?.getUserMedia;
   $('camera-restriction').hidden = canMap;
-  $('camera-start').disabled = !canMap || !!measurement;
+  $('camera-start').disabled = !canMap || !!measurement || correction.active;
   $('camera-start').textContent = t(camera ? 'cameraStop' : 'cameraStart');
   $('measure').disabled = $('fast-measure').disabled = !camera || !online || !!measurement;
   $('crop-reset').disabled = !!measurement;
   $('crop-box').classList.toggle('locked', !!measurement);
   $('load-to-animation').disabled = !pictureReady;
   $('measure-cancel').hidden = !measurement;
+  $('mapping-import').disabled = $('preview-import').disabled = correction.active;
+  correction.refresh(!camera && !measurement);
   const matching = online && stats?.total === device.info.pixels;
   $('upload-picture').disabled = !pictureReady || !matching || !stats?.found || uploading;
   const pictureStatus = pictureSent ? 'pictureSent' : !stats?.found ? 'mappingRequired' : !online ? 'disconnected' :
@@ -157,6 +173,7 @@ function navigate() {
   const next = views.includes(hash) ? hash : 'home';
   if (route === 'mapping' && next !== 'mapping') {
     measurement?.abort();
+    correction.close();
     stopCamera();
   }
   if (route === 'draw' && next !== 'draw') finishStroke();
@@ -310,6 +327,7 @@ async function toggleCamera() {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
+    correction.close();
     camera = stream;
     refreshCameraResult();
     video.srcObject = stream;
@@ -333,10 +351,13 @@ async function toggleCamera() {
 
 function refreshCameraResult() {
   const result = $('camera-result');
-  result.hidden = !!camera || !backgroundURL;
-  if (backgroundURL) result.src = backgroundURL;
-  else result.removeAttribute('src');
-  $('camera-placeholder').hidden = !!camera || !result.hidden;
+  result.hidden = !!camera || !backgroundURL || correction.zoomed;
+  if (backgroundURL) {
+    if (result.getAttribute('src') !== backgroundURL) result.src = backgroundURL;
+  } else {
+    result.removeAttribute('src');
+  }
+  $('camera-placeholder').hidden = !!camera || !!backgroundURL;
   if (!camera && calibration.viewAspect) $('camera-stage').style.setProperty('--media-aspect', calibration.viewAspect);
 }
 
@@ -358,8 +379,7 @@ function layoutCrop() {
   const fittedWidth = video.videoWidth * scale, fittedHeight = video.videoHeight * scale;
   Object.assign(region.style, { left: `${(width - fittedWidth) / 2}px`, top: `${(height - fittedHeight) / 2}px`,
     width: `${fittedWidth}px`, height: `${fittedHeight}px` });
-  const box = { left: `${crop.left * 100}%`, top: `${crop.top * 100}%`,
-    width: `${(crop.right - crop.left) * 100}%`, height: `${(crop.bottom - crop.top) * 100}%` };
+  const box = cropStyle(crop);
   Object.assign($('crop-box').style, box);
   Object.assign(cameraPoints.style, box);
 }
@@ -388,26 +408,6 @@ function freshFrame(signal) {
     }
     signal.addEventListener('abort', abort, { once: true });
   });
-}
-
-function markPoint(context, point, index, width) {
-  const dot = Math.max(3, width / 135);
-  const [x, y] = point;
-  context.beginPath();
-  context.arc(x, y, dot, 0, Math.PI * 2);
-  context.strokeStyle = '#0a1c10';
-  context.lineWidth = 3.5;
-  context.stroke();
-  context.strokeStyle = '#70ff9e';
-  context.lineWidth = 1.6;
-  context.stroke();
-  context.font = `600 ${Math.max(9, dot * 2.8)}px system-ui`;
-  context.textBaseline = 'middle';
-  context.lineWidth = 2.5;
-  context.strokeStyle = '#0a1c10';
-  context.fillStyle = '#bbffc9';
-  context.strokeText(index, x + dot + 2, Math.max(7, y - dot - 2));
-  context.fillText(index, x + dot + 2, Math.max(7, y - dot - 2));
 }
 
 async function measure(mode) {
@@ -511,20 +511,29 @@ async function measure(mode) {
         }
       }
       points = decoder.points();
-      points.forEach((point, index) => { if (point) markPoint(markers, point, index, width); });
     }
     signal.throwIfAborted();
     completed = true;
     const found = points.filter(Boolean).length;
     if (!found) { message.textContent = t('noneFound'); return; }
-    const mapping = validateMapping({ version: 1, width, height, points });
+    const filled = fillMissingPoints(points, width, height);
+    const saved = filled.filter(Boolean).length;
+    const estimated = [];
+    filled.forEach((point, index) => {
+      if (!point) return;
+      if (!points[index]) estimated.push(index);
+      if (mode !== 'slow' || !points[index]) markPoint(markers, point, index, width, points[index] ? 'measured' : 'estimated');
+    });
+    const mapping = validateMapping({ version: 1, width, height, points: filled });
     captureContext.putImageData(previewBase, 0, 0);
+    const source = await imageBlob(capture);
     captureContext.drawImage(cameraPoints, 0, 0, width, height);
     const preview = await imageBlob(capture);
     signal.throwIfAborted();
-    await saveCalibration({ mapping, preview, viewAspect: `${sourceWidth} / ${sourceHeight}` });
+    await saveCalibration({ mapping, preview, source, estimated, viewAspect: `${sourceWidth} / ${sourceHeight}` });
     const seconds = new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format((performance.now() - start) / 1000);
-    message.textContent = `${t('mappingTimed', { found, total, seconds })}${found < total ? ` · ${t('someMissing')}` : ''}`;
+    const details = estimated.length ? t('mappingEstimated', { estimated: estimated.length }) : saved < total ? t('someMissing') : '';
+    message.textContent = `${t('mappingTimed', { found: saved, total, seconds })}${details ? ` · ${details}` : ''}`;
   } catch (error) {
     if (signal.aborted) message.textContent = t('measureCancelled');
     else { message.textContent = t(error.message); throw error; }
@@ -996,34 +1005,9 @@ bind('measure-cancel', 'click', () => measurement?.abort());
 bind('crop-reset', 'click', () => { crop = { ...fullCrop }; layoutCrop(); });
 new ResizeObserver(layoutCrop).observe($('camera-stage'));
 video.addEventListener('resize', layoutCrop);
-document.querySelectorAll('[data-corner]').forEach(handle => {
-  let grab;
-  function move(event) {
-    const rect = $('camera-crop').getBoundingClientRect();
-    crop = resizeCrop(crop, handle.dataset.corner, (event.clientX - rect.x) / rect.width + grab.x,
-      (event.clientY - rect.y) / rect.height + grab.y);
-    layoutCrop();
-  }
-  handle.addEventListener('pointerdown', event => {
-    if (measurement || event.button !== 0) return;
-    const rect = $('camera-crop').getBoundingClientRect();
-    const corner = handle.dataset.corner;
-    grab = { x: crop[corner.includes('w') ? 'left' : 'right'] - (event.clientX - rect.x) / rect.width,
-      y: crop[corner.includes('n') ? 'top' : 'bottom'] - (event.clientY - rect.y) / rect.height };
-    handle.setPointerCapture(event.pointerId);
-  });
-  handle.addEventListener('pointermove', event => { if (handle.hasPointerCapture(event.pointerId)) move(event); });
-  handle.addEventListener('keydown', event => {
-    const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-    const direction = directions[event.key];
-    if (measurement || !direction) return;
-    event.preventDefault();
-    const corner = handle.dataset.corner;
-    const x = crop[corner.includes('w') ? 'left' : 'right'];
-    const y = crop[corner.includes('n') ? 'top' : 'bottom'];
-    crop = resizeCrop(crop, corner, x + direction[0] * .02, y + direction[1] * .02);
-    layoutCrop();
-  });
+bindCropHandles($('camera-crop'), $('crop-box'), {
+  getCrop: () => crop, update: next => { crop = next; layoutCrop(); },
+  enabled: () => !!camera && !measurement,
 });
 bind('mapping-export', 'click', () => download(new Blob([JSON.stringify(calibration.mapping, null, 2) + '\n'], { type: 'application/json' }), 'mapping.json'));
 bind('preview-export', 'click', () => download(calibration.preview, 'led-punkte.png'));
@@ -1039,7 +1023,7 @@ filePicker('preview-import', 'background-file', async file => {
   [canvas.width, canvas.height] = fitSize(bitmap.width, bitmap.height, 1500);
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  await saveCalibration({ ...calibration, preview: await imageBlob(canvas) });
+  await saveCalibration({ ...calibration, source: null, preview: await imageBlob(canvas) });
   $('background-dialog').close();
   if (route === 'draw' && drawingActivated) queueLive(true);
   toast('backgroundSaved');
@@ -1121,7 +1105,11 @@ async function initialize() {
   navigate();
   try {
     const restored = await store.read('calibration');
-    if (restored) calibration = { mapping: restored.mapping ? validateMapping(restored.mapping) : null, preview: restored.preview, viewAspect: restored.viewAspect };
+    if (restored) calibration = {
+      mapping: restored.mapping ? validateMapping(restored.mapping) : null,
+      preview: restored.preview, source: restored.source, viewAspect: restored.viewAspect,
+      estimated: Array.isArray(restored.estimated) ? restored.estimated : [],
+    };
     applyCalibration();
     if (await navigator.storage?.persisted?.()) storageMode = 'storageGranted';
     status();

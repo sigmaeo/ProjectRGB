@@ -134,6 +134,23 @@
               <button type="button" class="crop-corner se" data-corner="se" data-label="cropSE"></button>
             </div>
           </div>
+          <div id="correction-image" class="camera-crop correction-image" hidden>
+            <canvas id="correction-canvas" hidden></canvas>
+            <div id="correction-box" class="crop-box correction-box" hidden>
+              <button type="button" class="crop-corner nw" data-corner="nw" data-label="cropNW"></button>
+              <button type="button" class="crop-corner ne" data-corner="ne" data-label="cropNE"></button>
+              <button type="button" class="crop-corner sw" data-corner="sw" data-label="cropSW"></button>
+              <button type="button" class="crop-corner se" data-corner="se" data-label="cropSE"></button>
+            </div>
+          </div>
+        </div>
+        <button id="correction-start" class="button secondary correction-start" type="button" data-t="correctionStart" hidden>Korrigiere LED Position</button>
+        <div id="correction-actions" class="control-row crop-actions" hidden>
+          <small id="correction-hint" role="status"></small>
+          <div class="control-row correction-buttons">
+            <button id="correction-ok" class="button primary" type="button">OK</button>
+            <button id="correction-cancel" class="button secondary" type="button" data-t="cancel">Abbrechen</button>
+          </div>
         </div>
         <div id="crop-actions" class="control-row crop-actions" hidden>
           <small data-t="cropHint">Ziehe die Ecken auf den Bereich mit den LEDs.</small>
@@ -236,8 +253,8 @@
     <div class="sheet-heading"><h2 id="fast-title">FastMapping</h2><button class="close" type="button" data-close data-label="close" aria-label="Schließen">×</button></div>
     <div class="fields">
       <button id="fast-temporal" class="button primary" type="button" data-t="fastTemporal">Zeitcode · An/Aus</button>
-      <button id="fast-colors" class="button secondary" type="button" data-t="fastColors">Zeitcode · Rot/Grün</button>
-      <button id="fast-burst" class="button secondary" type="button" data-t="fastBurst">Rot/Grün · automatische Folge</button>
+      <button id="fast-colors" class="button secondary" type="button" data-t="fastColors">Rot/Grün BLE gesteuert</button>
+      <button id="fast-burst" class="button secondary" type="button" data-t="fastBurst">Rot/Grün esp32 gesteuert</button>
     </div>
   </dialog>
 

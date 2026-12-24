@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hexToHsv, hsvToHex, locatePoint, sampleFrame, validateMapping } from '../docs/core.mjs';
-import { FastDecoder, combineCameraFrames, cropPixels, resizeCrop } from '../docs/mapping.mjs';
+import { FastDecoder, combineCameraFrames, cropPixels, fillMissingPoints, resizeCrop } from '../docs/mapping.mjs';
 import { animationDocument, filename, packShow, validateAnimation } from '../docs/animation.mjs';
 import { BLE_SERVICE, NanoLink } from '../docs/ble.mjs';
 import { colormapFrame, sceneOrder } from '../docs/scenes.mjs';
@@ -59,6 +59,22 @@ test('crop clamps corner movements and turns normalized coordinates into a pixel
   assert.deepEqual(cropPixels(resizeCrop(crop, 'se', .85, .8), 800, 600), { x: 200, y: 60, width: 480, height: 420 });
   assert.deepEqual(combineCameraFrames([Uint8Array.of(10, 250), Uint8Array.of(14, 3)]), Uint8ClampedArray.of(12, 127));
   assert.deepEqual(combineCameraFrames([Uint8Array.of(10), Uint8Array.of(200), Uint8Array.of(13)]), Uint8ClampedArray.of(13));
+});
+
+test('mapping spaces missing LEDs between measured points and extends both ends', () => {
+  const measured = [null, null, [8, 16], null, null, null, [12, 24], [14, 24], null, null];
+  assert.deepEqual(fillMissingPoints(measured, 25, 30),
+    [[0, 0], [4, 8], [8, 16], [9, 18], [10, 20], [11, 22], [12, 24], [14, 24], [16, 24], [18, 24]]);
+  assert.equal(measured.filter(Boolean).length, 3);
+  assert.deepEqual(fillMissingPoints([[1, 1], null, [2, 4]], 5, 6), [[1, 1], [1.5, 2.5], [2, 4]]);
+});
+
+test('mapping keeps end estimates in the crop and requires two measured points', () => {
+  const points = fillMissingPoints([null, null, [4, 4], [6, 8], null, null], 11, 13);
+  assert.deepEqual(points, [[2, 0], [3, 2], [4, 4], [6, 8], [7, 10], [8, 12]]);
+  assert.deepEqual(validateMapping({ version: 1, width: 11, height: 13, points }).points, points);
+  assert.deepEqual(fillMissingPoints([null, [1, 2], null], 5, 6), [null, [1, 2], null]);
+  assert.deepEqual(fillMissingPoints([null, null], 5, 6), [null, null]);
 });
 
 test('both Gray-code modes identify neighboring IDs and leave ambiguous reflections unmapped', () => {
