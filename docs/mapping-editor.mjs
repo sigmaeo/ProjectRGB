@@ -45,6 +45,7 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, start
     if (!state) return;
     ok.disabled = !state.image || state.saving || (!!state.area && state.index === undefined);
     cancel.disabled = state.saving;
+    cancel.textContent = t(state.area ? 'cancel' : 'correctionFinish');
     const key = !state.area ? 'correctionCrop' : state.index === undefined ? 'correctionPick' : 'correctionDrag';
     const text = t(key, { index: state.index });
     if (hint.textContent !== text) hint.textContent = text;
@@ -96,13 +97,29 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, start
     else Object.assign(box.style, cropStyle(state.crop));
   }
 
-  function close(restoreFocus = false, confirmedIndex) {
+  function endFeedback(session, confirmedIndex) {
+    const feedback = session.feedback;
+    session.feedback = undefined;
+    return feedback?.end(confirmedIndex);
+  }
+
+  function close(restoreFocus = false) {
     if (!state) return;
-    state.feedback?.end(confirmedIndex);
+    endFeedback(state);
     state.image?.close();
     state = grab = undefined;
     change();
     if (restoreFocus && !start.hidden) start.focus({ preventScroll: true });
+  }
+
+  async function returnToCrop(session, confirmedIndex) {
+    await endFeedback(session, confirmedIndex);
+    if (state !== session) return;
+    session.calibration = getCalibration();
+    session.area = session.index = session.position = grab = undefined;
+    session.saving = false;
+    change();
+    layout();
   }
 
   async function open() {
@@ -137,9 +154,13 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, start
       layout();
       return;
     }
-    if (!positionChanged(session)) { close(true, session.index); return; }
+    if (session.index === undefined) return;
     session.saving = true;
     change();
+    if (!positionChanged(session)) {
+      await returnToCrop(session, session.index);
+      return;
+    }
     let confirmed = false;
     try {
       const points = [...mapping.points];
@@ -162,7 +183,7 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, start
     } catch (error) {
       if (state === session) failure(error);
     } finally {
-      if (state === session) close(true, confirmed ? session.index : undefined);
+      if (state === session) await returnToCrop(session, confirmed ? session.index : undefined);
     }
   }
 
@@ -181,7 +202,14 @@ export function createMappingEditor({ getCalibration, decode, toPng, save, start
   new ResizeObserver(layout).observe(stage);
   start.addEventListener('click', open);
   ok.addEventListener('click', confirm);
-  cancel.addEventListener('click', () => close(true));
+  cancel.addEventListener('click', async () => {
+    const session = state;
+    if (!session || session.saving) return;
+    if (!session.area) { close(true); return; }
+    session.saving = true;
+    change();
+    await returnToCrop(session);
+  });
 
   canvas.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !state?.area || state.saving || grab) return;

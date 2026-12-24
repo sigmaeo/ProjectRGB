@@ -103,7 +103,7 @@ const correction = createMappingEditor({
     scenes.release();
     return {
       select: index => link.indicatePixel(index).catch(failure).finally(status),
-      end: index => { if (link.online) link.finishIndicator(index).catch(failure).finally(status); },
+      end: index => link.online ? link.finishIndicator(index).catch(failure).finally(status) : undefined,
     };
   },
   save: async (next, index) => {
